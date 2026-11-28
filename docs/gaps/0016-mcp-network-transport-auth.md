@@ -30,4 +30,4 @@ Once the router is bound on a non-loopback interface (plan 0007 Ph16 intends thi
 
 - Root plan 0019 P1.5 covers only the unbounded channel type in this transport.
 - Deployment note: until this closes, the SSE transport must stay behind loopback or stdio.
-- [0011](0011-mcp-stub-tools-fabricate-results.md) is in the same crate.
+- 0011 (closed 2026-11-28) is in the same crate.
