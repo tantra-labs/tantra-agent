@@ -1404,6 +1404,14 @@ pub fn explain_audit_entry(entry: &DecisionAuditEntry) -> serde_json::Value {
                     }),
                     format!("REFUSED at {at}: {refusal}"),
                 ),
+                RiskOutcome::ValidationFailed { error } => (
+                    json!({
+                        "status": "validation_failed",
+                        "evaluated_at": at,
+                        "error": error,
+                    }),
+                    format!("not reached; the decision failed validation at {at}: {error}"),
+                ),
             }
         }
         None => (

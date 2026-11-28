@@ -170,10 +170,8 @@ impl TraderLoop {
         let outcome = match &result {
             Ok(()) => RiskOutcome::Passed,
             Err(DecisionError::RiskRejected(r)) => RiskOutcome::Refused { refusal: r.clone() },
-            Err(e) => RiskOutcome::Refused {
-                refusal: RiskRefusal::InvalidOrder {
-                    error: e.to_string(),
-                },
+            Err(e) => RiskOutcome::ValidationFailed {
+                error: e.to_string(),
             },
         };
         writer

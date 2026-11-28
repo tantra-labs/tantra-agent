@@ -24,10 +24,15 @@ use crate::error::ReplayError;
 pub enum RiskOutcome {
     /// The decision passed validation and the risk gate.
     Passed,
-    /// The decision was refused.
+    /// The risk gate refused the decision.
     Refused {
         /// The refusal reason.
         refusal: RiskRefusal,
+    },
+    /// The decision failed closed-grammar validation before the risk gate ran.
+    ValidationFailed {
+        /// The validation error.
+        error: String,
     },
 }
 
@@ -118,7 +123,8 @@ fn verify_link(chained: &ChainedLlmAuditRecord, stored_prev_hash: Option<[u8; 32
     let link_ok = if chained.sequence_number == 0 {
         chained.prev_record_hash == [0u8; 32]
     } else {
-        stored_prev_hash.is_none_or(|p| p == chained.prev_record_hash)
+        // A missing predecessor row is a broken chain, never a verified link.
+        stored_prev_hash == Some(chained.prev_record_hash)
     };
     hash_ok && link_ok
 }

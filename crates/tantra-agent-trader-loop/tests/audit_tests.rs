@@ -134,3 +134,22 @@ async fn audit_failure_fails_closed_before_risk_check() {
     assert!(matches!(res, Err(TraderError::Audit(_))));
     assert_eq!(e.total_refusals(), 0);
 }
+
+#[tokio::test]
+async fn validation_failure_is_not_recorded_as_a_risk_refusal() {
+    let store = Arc::new(InMemoryDecisionAuditStore::new());
+    // An empty algo id fails closed-grammar validation before the risk gate runs.
+    let t = trader("", store.clone());
+    let mut e = engine();
+    assert!(t.run(&mut e, now()).await.is_err());
+    assert_eq!(e.total_refusals(), 0, "the risk gate must not have run");
+    let entry = store
+        .find_decision(DecisionAuditKey::Sequence(0))
+        .await
+        .expect("find")
+        .expect("some");
+    assert!(matches!(
+        entry.risk.expect("risk").outcome,
+        RiskOutcome::ValidationFailed { .. }
+    ));
+}

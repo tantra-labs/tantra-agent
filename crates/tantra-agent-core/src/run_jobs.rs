@@ -19,6 +19,8 @@ pub const MAX_SWEEP_TRIALS: u64 = 512;
 pub const MAX_SWEEP_PARAMS: usize = 16;
 /// Maximum length of a run / job id.
 pub const MAX_RUN_ID_LEN: usize = 128;
+/// Maximum length of any free-text request field (strategy, universe, dates, specs).
+pub const MAX_TEXT_FIELD_LEN: usize = 256;
 
 fn de_decimal_str_opt<'de, D>(d: D) -> Result<Option<Decimal>, D::Error>
 where
@@ -47,7 +49,16 @@ fn non_empty(name: &str, v: &str) -> Result<(), StrategyLoopPortError> {
     if v.trim().is_empty() {
         return Err(invalid(format!("{name} must not be empty")));
     }
-    Ok(())
+    bounded(name, Some(v))
+}
+
+fn bounded(name: &str, v: Option<&str>) -> Result<(), StrategyLoopPortError> {
+    match v {
+        Some(t) if t.len() > MAX_TEXT_FIELD_LEN => Err(invalid(format!(
+            "{name} must be at most {MAX_TEXT_FIELD_LEN} bytes"
+        ))),
+        _ => Ok(()),
+    }
 }
 
 /// Request to start a backtest job in the runtime (`POST /api/v2/backtests`).
@@ -98,6 +109,9 @@ impl BacktestJobRequest {
         non_empty("universe", &self.universe)?;
         non_empty("start", &self.start)?;
         non_empty("end", &self.end)?;
+        bounded("bar_spec", self.bar_spec.as_deref())?;
+        bounded("fill_model", self.fill_model.as_deref())?;
+        bounded("data_ref", self.data_ref.as_deref())?;
         if self.seed == 0 {
             return Err(invalid("seed must be non-zero"));
         }
@@ -152,6 +166,16 @@ impl SweepJobRequest {
             return Err(invalid(format!(
                 "params must have at most {MAX_SWEEP_PARAMS} entries"
             )));
+        }
+        bounded("universe", self.universe.as_deref())?;
+        bounded("start", self.start.as_deref())?;
+        bounded("end", self.end.as_deref())?;
+        bounded("bar_spec", self.bar_spec.as_deref())?;
+        for (name, range) in &self.params {
+            bounded("params key", Some(name))?;
+            if !range.as_array().is_some_and(|a| a.len() == 3) {
+                return Err(invalid(format!("params.{name} must be [low, high, step]")));
+            }
         }
         if self.trials == 0 || self.trials > MAX_SWEEP_TRIALS {
             return Err(invalid(format!(

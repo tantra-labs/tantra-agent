@@ -157,3 +157,32 @@ fn parse_record_hash_roundtrip_and_negatives() {
         Err(ReplayError::InvalidKey(_))
     ));
 }
+
+#[tokio::test]
+async fn sqlite_missing_predecessor_breaks_chain_verification() {
+    let path = std::env::temp_dir().join(format!("{}.db", uuid::Uuid::new_v4()));
+    let url = format!("sqlite://{}", path.display());
+    let store = SqliteDecisionAuditStore::connect(&url).await.expect("db");
+    store.append_decision(rec("a")).await.expect("append a");
+    store.append_decision(rec("b")).await.expect("append b");
+
+    let raw = sqlx::SqlitePool::connect(&url).await.expect("raw");
+    sqlx::query("DELETE FROM decision_audit WHERE sequence_number = ?")
+        .bind(0_i64)
+        .execute(&raw)
+        .await
+        .expect("delete");
+
+    let entry = store
+        .find_decision(DecisionAuditKey::Sequence(1))
+        .await
+        .expect("find")
+        .expect("some");
+    assert!(
+        !entry.chain_verified,
+        "a deleted predecessor must not verify"
+    );
+    raw.close().await;
+    drop(store);
+    let _ = std::fs::remove_file(&path);
+}
