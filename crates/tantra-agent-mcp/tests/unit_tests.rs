@@ -289,43 +289,19 @@ async fn test_tool_explain_decision() {
         method: "tools/call".to_string(),
         params: json!({
             "name": "explain_decision",
-            "arguments": {
-                "decision": {
-                    "action": "BUY",
-                    "symbol": "HDFCBANK.NSE",
-                    "qty": 50.0,
-                    "price_limit": 1650.0,
-                    "algo_id": "SEBI_ALGO_HDFC_001"
-                },
-                "market_context": {
-                    "price": 1648.5,
-                    "timestamp": "2026-10-26T10:00:00Z"
-                },
-                "risk_check_results": [
-                    { "rule": "PriceBandCheck", "passed": true },
-                    { "rule": "MaxParticipationLimit", "passed": true },
-                    { "rule": "DailyDrawdownLimit", "passed": true }
-                ]
-            }
+            "arguments": { "record_hash": "a".repeat(64) }
         }),
     };
-
     let resp = server.handle_message(&msg).await.expect("response");
-    if let RpcMessage::Response { result, error, .. } = resp {
-        assert!(error.is_none());
-        let res = result.unwrap();
-        let structured = &res["structuredContent"];
-        let data = &structured["data"];
-        assert_eq!(data["sebi_algo_id"], "SEBI_ALGO_HDFC_001");
-        assert_eq!(data["passed_pre_trade_risk"], true);
-        assert!(
-            data["explanation"]
-                .as_str()
-                .unwrap()
-                .contains("HDFCBANK.NSE")
-        );
+    if let RpcMessage::Response {
+        error: Some(e),
+        result: None,
+        ..
+    } = resp
+    {
+        assert!(e.message.contains("not configured"), "{}", e.message);
     } else {
-        panic!("unexpected response type");
+        panic!("expected error response");
     }
 }
 

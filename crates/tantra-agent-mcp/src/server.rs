@@ -19,14 +19,15 @@ use tokio::sync::OnceCell;
 
 use crate::error::McpError;
 use crate::tools::{
-    AllocationToolService, AnalyticsToolService, DecisionExplainorService, DerivativesToolService,
-    ForecastService, IndicatorCatalogService, MetricsCalculatorService, RegimeToolService,
-    SpecValidatorService, VolatilityToolService, list_tool_definitions,
+    AllocationToolService, AnalyticsToolService, DerivativesToolService, ForecastService,
+    IndicatorCatalogService, MetricsCalculatorService, RegimeToolService, SpecValidatorService,
+    VolatilityToolService, explain_audit_entry, list_tool_definitions,
 };
 use tantra_agent_core::{
     DataReferenceStore, DisplayBlock, MetricItem, TantraResultEnvelope,
     jq::apply_jq_filter as apply_jq,
 };
+use tantra_agent_replay::{DecisionAuditKey, DecisionAuditReader, parse_record_hash};
 
 /// JSON-RPC 2.0 message envelope.
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
@@ -108,7 +109,6 @@ pub struct McpServer {
     pub indicator_catalog: IndicatorCatalogService,
     pub spec_validator: SpecValidatorService,
     pub metrics_calculator: MetricsCalculatorService,
-    pub decision_explainor: DecisionExplainorService,
     pub forecast: ForecastService,
     pub analytics: AnalyticsToolService,
     pub allocation: AllocationToolService,
@@ -122,6 +122,7 @@ pub struct McpServer {
     library: Option<Arc<dyn IndicatorLibraryPort>>,
     loop_port: Option<Arc<dyn StrategyLoopPort>>,
     run_jobs: Option<Arc<dyn RunJobPort>>,
+    decision_audit: Option<Arc<dyn DecisionAuditReader>>,
     /// Lazily built library-extended catalog (populated on first use when a port is set).
     library_catalog: OnceCell<CoreIndicatorCatalog>,
 }
@@ -139,7 +140,6 @@ impl McpServer {
             indicator_catalog: IndicatorCatalogService::new(),
             spec_validator: SpecValidatorService::new(None),
             metrics_calculator: MetricsCalculatorService::new(),
-            decision_explainor: DecisionExplainorService::new(),
             forecast: ForecastService::new(),
             analytics: AnalyticsToolService::new(),
             allocation: AllocationToolService::new(),
@@ -150,6 +150,7 @@ impl McpServer {
             library: None,
             loop_port: None,
             run_jobs: None,
+            decision_audit: None,
             library_catalog: OnceCell::new(),
         }
     }
@@ -173,6 +174,64 @@ impl McpServer {
     pub fn with_run_job_port(mut self, port: Arc<dyn RunJobPort>) -> Self {
         self.run_jobs = Some(port);
         self
+    }
+
+    /// Attach the decision audit reader enabling `explain_decision`.
+    pub fn with_decision_audit_reader(mut self, reader: Arc<dyn DecisionAuditReader>) -> Self {
+        self.decision_audit = Some(reader);
+        self
+    }
+
+    fn decision_audit_reader(&self) -> Result<&Arc<dyn DecisionAuditReader>, McpError> {
+        self.decision_audit.as_ref().ok_or_else(|| {
+            McpError::Unavailable(
+                "decision audit store not configured (set TANTRA_DECISION_AUDIT_DB)".into(),
+            )
+        })
+    }
+
+    async fn explain_decision(
+        &self,
+        arguments: serde_json::Value,
+    ) -> Result<serde_json::Value, McpError> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct ExplainArgs {
+            record_hash: Option<String>,
+            sequence_number: Option<u64>,
+        }
+        let args: ExplainArgs = serde_json::from_value(arguments)
+            .map_err(|e| McpError::InvalidArguments(e.to_string()))?;
+        let (key, label) = match (args.record_hash, args.sequence_number) {
+            (Some(h), None) => {
+                let parsed =
+                    parse_record_hash(&h).map_err(|e| McpError::InvalidArguments(e.to_string()))?;
+                (
+                    DecisionAuditKey::RecordHash(parsed),
+                    format!("record_hash {h}"),
+                )
+            }
+            (None, Some(n)) => (
+                DecisionAuditKey::Sequence(n),
+                format!("sequence_number {n}"),
+            ),
+            _ => {
+                return Err(McpError::InvalidArguments(
+                    "provide exactly one of record_hash or sequence_number".into(),
+                ));
+            }
+        };
+        let reader = self.decision_audit_reader()?;
+        let entry = reader
+            .find_decision(key)
+            .await
+            .map_err(|e| McpError::Internal(e.to_string()))?
+            .ok_or_else(|| McpError::NotFound(format!("no decision audit record for {label}")))?;
+        let envelope = TantraResultEnvelope::ok(
+            "Decision explanation (recorded)".to_string(),
+            explain_audit_entry(&entry),
+        );
+        serde_json::to_value(envelope).map_err(McpError::Json)
     }
 
     fn run_job_port(&self) -> Result<&Arc<dyn RunJobPort>, McpError> {
@@ -470,6 +529,7 @@ impl McpServer {
             | "strategy_hedge_recommend"
             | "chart_scene_annotate"
             | "present_view" => return self.call_loop_tool(name, arguments).await,
+            "explain_decision" => return self.explain_decision(arguments).await,
             "run_backtest" | "get_backtest_run" | "optimize_strategy" | "get_sweep_job" => {
                 return self.call_run_job_tool(name, arguments).await;
             }
@@ -493,19 +553,6 @@ impl McpServer {
                 let re = arguments.get("risk_engine_state");
                 let cfg = arguments.get("config");
                 self.metrics_calculator.compute(tl, re, cfg)?
-            }
-            "explain_decision" => {
-                let decision = arguments
-                    .get("decision")
-                    .ok_or_else(|| McpError::InvalidArguments("missing decision".to_string()))?;
-                let market_context = arguments.get("market_context").ok_or_else(|| {
-                    McpError::InvalidArguments("missing market_context".to_string())
-                })?;
-                let risk_check_results = arguments.get("risk_check_results").ok_or_else(|| {
-                    McpError::InvalidArguments("missing risk_check_results".to_string())
-                })?;
-                self.decision_explainor
-                    .explain(decision, market_context, risk_check_results)?
             }
             "tantra_forecast_series" => {
                 let envelope = self.forecast.forecast_series(&arguments)?;
@@ -546,7 +593,6 @@ impl McpServer {
             "get_indicator_catalog" => "Indicator catalog".to_string(),
             "check_spec" => "Strategy specification validation".to_string(),
             "evaluate_metrics" => "Performance metrics computed".to_string(),
-            "explain_decision" => "Decision explanation".to_string(),
             _ => name.to_string(),
         };
         let envelope = TantraResultEnvelope::ok(summary, data);

@@ -23,11 +23,11 @@ pub use frontier::{
 pub use library_http::{RUNTIME_ROUTES, RuntimeLibraryClient};
 pub use server::{McpServer, RpcError, RpcMessage};
 pub use tools::{
-    AllocationToolService, AnalyticsToolService, AssetWeightResult, DecisionExplainorService,
-    DerivativesPricingResult, DerivativesToolService, ForecastService, GarchConfig, GarchResult,
-    IndicatorCatalogService, MetricsCalculatorService, MpoOptimizationResult, MpoStepResult,
-    MpoWeightResult, PortfolioOptimizationResult, RegimeToolService, SpecValidatorService,
-    VolatilityToolService, list_tool_definitions,
+    AllocationToolService, AnalyticsToolService, AssetWeightResult, DerivativesPricingResult,
+    DerivativesToolService, ForecastService, GarchConfig, GarchResult, IndicatorCatalogService,
+    MetricsCalculatorService, MpoOptimizationResult, MpoStepResult, MpoWeightResult,
+    PortfolioOptimizationResult, RegimeToolService, SpecValidatorService, VolatilityToolService,
+    explain_audit_entry, list_tool_definitions,
 };
 pub use transport::{
     AppState, SseSessionManager, create_router, run_stdio_server, run_stdio_transport,

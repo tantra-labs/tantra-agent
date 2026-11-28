@@ -8,7 +8,7 @@
 //! - `evaluate_metrics`: Computes un-cherrypicked statistics: Sharpe, Sortino, Max Drawdown, Win Rate, OTR, DSR, PBO.
 //! - `optimize_strategy`: Submits a parameter sweep job to the runtime (`POST /api/v2/sweeps`).
 //! - `get_sweep_job`: Reads a sweep job's status/report from the runtime.
-//! - `explain_decision`: Returns exact prompt, market context, and risk check for a historical trade decision.
+//! - `explain_decision`: Explains a recorded decision from the decision audit WAL (prompt, response, parsed Decision, recorded risk outcome).
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -31,6 +31,8 @@ use tantra_agent_core::indicators::{
 };
 use tantra_agent_core::{DisplayBlock, MetricItem, TantraResultEnvelope};
 use tantra_agent_forecast::{ForecastConfig, ForecastModel, fit_and_forecast};
+use tantra_agent_replay::{DecisionAuditEntry, RiskOutcome};
+use tantra_core::Decision;
 use tantra_core::{Exchange, InstrumentId, OptionType, Price, QuantSeries};
 use tantra_ledger_allocation::{
     AllocationError, AllocationObjective, Constraint, MpoConfig, PortfolioState,
@@ -207,42 +209,14 @@ pub fn list_tool_definitions() -> Vec<serde_json::Value> {
         }),
         json!({
             "name": "explain_decision",
-            "description": "Returns exact prompt, market context, and risk check for a historical trade decision",
+            "description": "Explains a recorded LLM trading decision from the decision audit WAL: exact prompt, model response, market context, parsed Decision and the pre-trade risk outcome recorded by the risk gate. Provide exactly one of record_hash or sequence_number. Errors when no audit store is configured or the record does not exist.",
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
-                    "decision": {
-                        "type": "object",
-                        "properties": {
-                            "action": { "type": "string" },
-                            "symbol": { "type": "string" },
-                            "qty": { "type": "number" },
-                            "price_limit": { "type": ["number", "null"] },
-                            "algo_id": { "type": "string" }
-                        },
-                        "required": ["action", "symbol", "qty", "algo_id"]
-                    },
-                    "market_context": {
-                        "type": "object",
-                        "properties": {
-                            "price": { "type": "number" },
-                            "timestamp": { "type": "string" }
-                        },
-                        "required": ["price", "timestamp"]
-                    },
-                    "risk_check_results": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "rule": { "type": "string" },
-                                "passed": { "type": "boolean" }
-                            },
-                            "required": ["rule", "passed"]
-                        }
-                    }
-                },
-                "required": ["decision", "market_context", "risk_check_results"]
+                    "record_hash": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" },
+                    "sequence_number": { "type": "integer", "minimum": 0 }
+                }
             }
         }),
         json!({
@@ -1385,86 +1359,90 @@ impl MetricsCalculatorService {
     }
 }
 
-/// Decision Explanation Service.
-pub struct DecisionExplainorService;
-
-impl Default for DecisionExplainorService {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl DecisionExplainorService {
-    pub fn new() -> Self {
-        Self
-    }
-
-    pub fn explain(
-        &self,
-        decision: &serde_json::Value,
-        market_context: &serde_json::Value,
-        risk_check_results: &serde_json::Value,
-    ) -> Result<serde_json::Value, McpError> {
-        let action = decision
-            .get("action")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| McpError::InvalidArguments("missing action".to_string()))?;
-
-        let symbol = decision
-            .get("symbol")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| McpError::InvalidArguments("missing symbol".to_string()))?;
-
-        let qty = decision
-            .get("qty")
-            .and_then(|v| v.as_f64())
-            .ok_or_else(|| McpError::InvalidArguments("missing qty".to_string()))?;
-
-        let algo_id = decision
-            .get("algo_id")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| McpError::InvalidArguments("missing algo_id".to_string()))?;
-
-        let price = market_context
-            .get("price")
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.0);
-        let timestamp = market_context
-            .get("timestamp")
-            .and_then(|v| v.as_str())
-            .unwrap_or("now");
-
-        let checks = risk_check_results.as_array().ok_or_else(|| {
-            McpError::InvalidArguments("risk_check_results must be an array".to_string())
-        })?;
-
-        let passed_all = checks
-            .iter()
-            .all(|c| c.get("passed").and_then(|v| v.as_bool()).unwrap_or(false));
-
-        let explanation = format!(
-            "Order Intent: {action} {qty} {symbol} at market/limit {price} by registered SEBI algo '{algo_id}'. \
-             Evaluated {count} pre-trade risk checks; result: {status}.",
-            count = checks.len(),
-            status = if passed_all {
-                "ALL PASSED"
-            } else {
-                "REFUSED/VIOLATION"
+/// Builds the explanation payload for a recorded decision. Every field is derived
+/// from the audit record; nothing is inferred or caller-supplied.
+pub fn explain_audit_entry(entry: &DecisionAuditEntry) -> serde_json::Value {
+    let rec = &entry.chained.record;
+    let ts = rec.timestamp_utc.to_rfc3339();
+    let market_context = serde_json::from_str::<serde_json::Value>(&rec.market_context_json)
+        .unwrap_or_else(|_| json!({ "unparsed": rec.market_context_json }));
+    let decision_json = serde_json::to_value(&rec.parsed_decision).unwrap_or(json!(null));
+    let summary = match &rec.parsed_decision {
+        Decision::PlaceOrder {
+            symbol,
+            side,
+            qty,
+            price_limit,
+            algo_id,
+            ..
+        } => {
+            let px = match price_limit {
+                Some(p) => format!("limit {}", p.value()),
+                None => "at market".to_string(),
+            };
+            format!(
+                "{side:?} {} {symbol} {px} under algo {algo_id}",
+                qty.value()
+            )
+        }
+        other => serde_json::to_string(other).unwrap_or_default(),
+    };
+    let (risk_check, risk_text) = match &entry.risk {
+        Some(r) => {
+            let at = r.evaluated_at.to_rfc3339();
+            match &r.outcome {
+                RiskOutcome::Passed => (
+                    json!({ "status": "passed", "evaluated_at": at }),
+                    format!("PASSED at {at}"),
+                ),
+                RiskOutcome::Refused { refusal } => (
+                    json!({
+                        "status": "refused",
+                        "evaluated_at": at,
+                        "refusal": serde_json::to_value(refusal).unwrap_or(json!(null)),
+                        "reason": refusal.to_string(),
+                    }),
+                    format!("REFUSED at {at}: {refusal}"),
+                ),
             }
-        );
-
-        Ok(json!({
-            "decision": decision,
-            "market_context": {
-                "price": price,
-                "timestamp": timestamp
-            },
-            "risk_check_results": checks,
-            "sebi_algo_id": algo_id,
-            "passed_pre_trade_risk": passed_all,
-            "explanation": explanation
-        }))
-    }
+        }
+        None => (
+            json!({ "status": "not_recorded" }),
+            "no outcome recorded".to_string(),
+        ),
+    };
+    let v = |ok: bool| if ok { "verified" } else { "NOT verified" };
+    let explanation = format!(
+        "Decision #{} by {} at {}: {}. Pre-trade risk gate: {}. Audit chain link {}; prompt hash {}.",
+        entry.chained.sequence_number,
+        rec.model,
+        ts,
+        summary,
+        risk_text,
+        v(entry.chain_verified),
+        v(entry.prompt_verified),
+    );
+    json!({
+        "sequence_number": entry.chained.sequence_number,
+        "record_hash": entry.chained.record_hash_hex(),
+        "prev_record_hash": entry.chained.prev_record_hash_hex(),
+        "chain_verified": entry.chain_verified,
+        "prompt_verified": entry.prompt_verified,
+        "timestamp_utc": ts,
+        "model": rec.model,
+        "provider": rec.provider,
+        "engine": rec.engine,
+        "engine_version": rec.engine_version,
+        "temperature": rec.temperature.to_string(),
+        "seed": rec.seed,
+        "prompt_sha256": tantra_agent_core::sha256_hex(&rec.prompt_sha256),
+        "raw_prompt": rec.raw_prompt,
+        "raw_response": rec.raw_response,
+        "market_context": market_context,
+        "decision": decision_json,
+        "risk_check": risk_check,
+        "explanation": explanation,
+    })
 }
 
 /// Time-series forecast service wrapping `tantra-agent-forecast` (0003 Phase 1).
