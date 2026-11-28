@@ -656,27 +656,36 @@ pub async fn run_turn(
                     let effective_risk = plan.risk_override.unwrap_or(traits.risk);
 
                     // Permission check
-                    let needs_prompt = match traits.confirm {
-                        ConfirmOverride::Always => true,
-                        ConfirmOverride::Never => false,
-                        ConfirmOverride::Default => {
-                            effective_risk != ToolRisk::ReadOnly
-                                && !session_grants.contains(&tool_name)
-                        }
-                    };
+                    let is_trade =
+                        traits.risk == ToolRisk::Trade || effective_risk == ToolRisk::Trade;
+                    let per_call = is_trade || plan.confirm_each_call;
+                    let needs_prompt = per_call
+                        || match traits.confirm {
+                            ConfirmOverride::Always => true,
+                            ConfirmOverride::Never => false,
+                            ConfirmOverride::Default => {
+                                effective_risk != ToolRisk::ReadOnly
+                                    && !session_grants.contains(&tool_name)
+                            }
+                        };
 
                     let permitted = if needs_prompt {
                         match &config.permission_policy {
                             PermissionPolicy::NonInteractive { allow } => {
-                                allow.contains(&tool_name)
+                                !is_trade && allow.contains(&tool_name)
                             }
                             PermissionPolicy::Interactive => {
                                 let (resp_tx, resp_rx) = oneshot::channel();
                                 let prompt = PermissionPrompt {
                                     tool: tool_name.clone(),
-                                    risk: effective_risk,
+                                    risk: if is_trade {
+                                        ToolRisk::Trade
+                                    } else {
+                                        effective_risk
+                                    },
                                     summary: plan.summary.clone(),
                                     input: input_val.clone(),
+                                    allow_session_grant: !per_call,
                                     responder: Some(PermissionResponder::new(resp_tx)),
                                 };
 
@@ -687,7 +696,9 @@ pub async fn run_turn(
                                 match resp_rx.await {
                                     Ok(PermissionDecision::AllowOnce) => true,
                                     Ok(PermissionDecision::AllowForSession) => {
-                                        session_grants.insert(tool_name.clone());
+                                        if !per_call {
+                                            session_grants.insert(tool_name.clone());
+                                        }
                                         true
                                     }
                                     Ok(PermissionDecision::Deny { feedback }) => {

@@ -33,6 +33,8 @@ pub struct ToolPlan {
     pub summary: String,
     /// Dynamic risk override if computed dynamically.
     pub risk_override: Option<ToolRisk>,
+    /// Require a fresh confirmation for every call; session grants never apply.
+    pub confirm_each_call: bool,
 }
 
 impl ToolPlan {
@@ -41,7 +43,15 @@ impl ToolPlan {
         Self {
             summary: summary.into(),
             risk_override: None,
+            confirm_each_call: false,
         }
+    }
+
+    /// Require a fresh confirmation on every call (no session grant).
+    #[must_use]
+    pub fn confirm_each_call(mut self) -> Self {
+        self.confirm_each_call = true;
+        self
     }
 }
 

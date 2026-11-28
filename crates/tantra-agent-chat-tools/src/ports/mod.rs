@@ -37,4 +37,7 @@ pub use strategy::{DefaultStrategyRunner, StrategyRunner};
 pub use strategy_store::{StrategyParameterSpec, StrategySpec, StrategyStore};
 pub use study::{StudyProbabilityLevel, StudyReader, StudySummarySnapshot};
 pub use tax::{ClosedLotRecord, TaxReportReader};
-pub use trade_intent::{TradeIntent, TradeIntentSink, TradeIntentStatus, intent_notional};
+pub use trade_intent::{
+    IntentOrderType, IntentOrigin, MAX_RATIONALE_CHARS, TradeIntent, TradeIntentError,
+    TradeIntentSink, TradeIntentState, TradeIntentStatus, TradeMode, intent_notional,
+};

@@ -83,7 +83,12 @@ impl ChatTool for StrategyManageTool {
             .get("operation")
             .and_then(Value::as_str)
             .unwrap_or("?");
-        Ok(ToolPlan::new(format!("Strategy store `{operation}`")))
+        let plan = ToolPlan::new(format!("Strategy store `{operation}`"));
+        Ok(if operation == "delete" {
+            plan.confirm_each_call()
+        } else {
+            plan
+        })
     }
 
     async fn execute(&self, input: Value, _ctx: ToolContext) -> Result<ToolOutput, ToolError> {

@@ -42,11 +42,11 @@ use tantra_agent_chat_tools::ports::study::{
 };
 use tantra_agent_chat_tools::ports::tax::{ClosedLotRecord, TaxReportReader};
 use tantra_agent_chat_tools::ports::trade_intent::{
-    TradeIntent, TradeIntentSink, TradeIntentStatus,
+    IntentOrderType, IntentOrigin, TradeIntent, TradeIntentError, TradeIntentSink,
+    TradeIntentState, TradeIntentStatus, TradeMode,
 };
 use tantra_agent_chat_tools::statement::format_ledger_statement;
 use tantra_agent_chat_tools::tax::compute_capital_gains;
-use tantra_agent_chat_tools::trade_intent::trade_intent_to_decision;
 use tantra_agent_chat_tools::{create_alert_tools, register_alert_tools};
 use tantra_agent_core::ToolError;
 use tantra_core::{
@@ -741,21 +741,20 @@ struct MockTradeIntentSink {
 
 #[async_trait]
 impl TradeIntentSink for MockTradeIntentSink {
-    async fn propose_trade(&self, intent: &TradeIntent) -> Result<TradeIntentStatus, PortError> {
+    async fn propose_trade(
+        &self,
+        intent: &TradeIntent,
+        _origin: &IntentOrigin,
+    ) -> Result<TradeIntentStatus, PortError> {
         if self.fail {
             return Err(PortError::unavailable(
                 "trade-intent sink not wired in the runtime — see tantra-runtime/docs/gaps/0007 item 17",
             ));
         }
-        let status = if intent.paper_trading {
-            "paper_filled"
-        } else {
-            "pending_approval"
-        };
         Ok(TradeIntentStatus {
-            intent_id: "INT-1001".to_string(),
-            status: status.to_string(),
-            message: format!("intent for `{}` enqueued", intent.instrument),
+            intent_id: Some("INT-1001".to_string()),
+            state: TradeIntentState::PendingApproval,
+            message: format!("intent for `{}` enqueued", intent.instrument()),
         })
     }
 }
@@ -2954,18 +2953,21 @@ async fn test_propose_trade_tool() {
     use tantra_agent_chat_tools::catalog::{create_trade_tools, register_trade_tools};
     use tantra_core::decision::Decision;
 
-    // 1. Pure intent → Decision formulation (closed grammar).
-    let intent = TradeIntent {
-        algo_id: "momentum-alpha-v1".to_string(),
-        instrument: InstrumentId::try_new(Exchange::Nse, "RELIANCE").unwrap(),
-        side: "buy".to_string(),
-        order_type: "limit".to_string(),
-        quantity: Quantity::try_new(dec!(100.0)).unwrap(),
-        price: Some(Price::try_new(dec!(2500.0)).unwrap()),
-        paper_trading: false,
-        rationale: Some("test".to_string()),
-    };
-    let decision = trade_intent_to_decision(&intent).unwrap();
+    // 1. Pure intent -> Decision formulation (closed grammar, injected algo id).
+    let inst = InstrumentId::try_new(Exchange::Nse, "RELIANCE").unwrap();
+    let qty = |d: Decimal| Quantity::try_new(d).unwrap();
+    let px = Some(Price::try_new(dec!(2500.0)).unwrap());
+    let intent = TradeIntent::new(
+        inst.clone(),
+        OrderSide::Buy,
+        IntentOrderType::Limit,
+        qty(dec!(100.0)),
+        px,
+        TradeMode::Live,
+        Some("test".to_string()),
+    )
+    .unwrap();
+    let decision = intent.to_decision("ALGO_OPS").unwrap();
     assert!(matches!(
         decision,
         Decision::PlaceOrder {
@@ -2975,27 +2977,55 @@ async fn test_propose_trade_tool() {
             price_limit: Some(_),
             algo_id,
             ..
-        } if symbol == "RELIANCE" && qty.value() == dec!(100.0) && algo_id == "momentum-alpha-v1"
+        } if symbol == "RELIANCE" && qty.value() == dec!(100.0) && algo_id == "ALGO_OPS"
     ));
 
     // 2. Validation rejects bad intents.
-    let bad_qty = TradeIntent {
-        quantity: Quantity::try_new(dec!(0.0)).unwrap(),
-        ..intent.clone()
+    let mk = |q: Decimal, ot, p, r: Option<String>| {
+        TradeIntent::new(
+            inst.clone(),
+            OrderSide::Buy,
+            ot,
+            qty(q),
+            p,
+            TradeMode::Paper,
+            r,
+        )
     };
-    assert!(trade_intent_to_decision(&bad_qty).is_err());
-    let bad_side = TradeIntent {
-        side: "hold".to_string(),
-        ..intent.clone()
-    };
-    assert!(trade_intent_to_decision(&bad_side).is_err());
-    let limit_without_price = TradeIntent {
-        price: None,
-        ..intent.clone()
-    };
-    assert!(trade_intent_to_decision(&limit_without_price).is_err());
+    assert_eq!(
+        mk(dec!(0), IntentOrderType::Market, None, None).unwrap_err(),
+        TradeIntentError::NonPositiveQuantity
+    );
+    assert_eq!(
+        mk(dec!(1), IntentOrderType::Limit, None, None).unwrap_err(),
+        TradeIntentError::LimitPriceRequired
+    );
+    assert_eq!(
+        mk(dec!(1), IntentOrderType::Market, px, None).unwrap_err(),
+        TradeIntentError::LimitPriceNotAllowed
+    );
+    assert!(matches!(
+        mk(
+            dec!(1),
+            IntentOrderType::Market,
+            None,
+            Some("a".repeat(501))
+        )
+        .unwrap_err(),
+        TradeIntentError::RationaleTooLong { .. }
+    ));
+    assert_eq!(
+        mk(
+            dec!(1),
+            IntentOrderType::Market,
+            None,
+            Some("a\u{7}b".to_string())
+        )
+        .unwrap_err(),
+        TradeIntentError::RationaleControlChars
+    );
 
-    // 3. Tool submission — approval vs paper mode.
+    // 3. Tool submission.
     let sink = Arc::new(MockTradeIntentSink { fail: false });
     let store = Arc::new(MockStrategyStore::new(false));
     let mut registry = ToolRegistry::new();
@@ -3003,59 +3033,49 @@ async fn test_propose_trade_tool() {
     let tool = registry
         .get("propose_trade")
         .expect("propose_trade registered");
-    assert_eq!(tool.traits().risk, ToolRisk::LocalWrite);
+    assert_eq!(tool.traits().risk, ToolRisk::Trade);
+    let plan = tool
+        .plan(
+            &serde_json::json!({"instrument":"NSE:RELIANCE","side":"BUY","order_type":"limit","quantity":"100","limit_price":"2500","mode":"live"}),
+            &tantra_agent_chat::tool::PlanContext::new(None),
+        )
+        .unwrap();
+    assert!(plan.confirm_each_call);
+    assert!(plan.summary.contains("LIVE") && plan.summary.contains("NSE:RELIANCE"));
 
     let out = tool
         .execute(
             serde_json::json!({
                 "instrument": "NSE:RELIANCE",
-                "side": "buy",
+                "side": "BUY",
                 "order_type": "limit",
                 "quantity": "100",
-                "price": "2500",
-                "algo_id": "momentum-alpha-v1"
+                "limit_price": "2500",
+                "mode": "live"
             }),
             dummy_tool_context(),
         )
         .await
         .unwrap();
     assert!(out.ok);
-    assert_eq!(out.payload["status"], "pending_approval");
+    assert_eq!(out.payload["state"], "pending_approval");
     assert_eq!(out.payload["intent_id"], "INT-1001");
 
-    let out = tool
-        .execute(
-            serde_json::json!({
-                "instrument": "NSE:RELIANCE",
-                "side": "sell",
-                "order_type": "market",
-                "quantity": "50",
-                "algo_id": "momentum-alpha-v1",
-                "paper_trading": true
-            }),
-            dummy_tool_context(),
-        )
-        .await
-        .unwrap();
-    assert!(out.ok);
-    assert_eq!(out.payload["status"], "paper_filled");
-
-    // 4. Invalid arguments rejected (bad algo id, non-positive quantity, unknown field).
+    // 4. Invalid arguments rejected.
+    let base = serde_json::json!({
+        "instrument": "NSE:RELIANCE", "side": "BUY", "order_type": "market",
+        "quantity": "10", "mode": "paper"
+    });
+    let with = |k: &str, v: serde_json::Value| {
+        let mut b = base.clone();
+        b[k] = v;
+        b
+    };
     for bad in [
-        serde_json::json!({
-            "instrument": "NSE:RELIANCE",
-            "side": "buy",
-            "order_type": "market",
-            "quantity": "10",
-            "algo_id": "x"
-        }),
-        serde_json::json!({
-            "instrument": "NSE:RELIANCE",
-            "side": "buy",
-            "order_type": "market",
-            "quantity": "0",
-            "algo_id": "momentum-alpha-v1"
-        }),
+        with("algo_id", serde_json::json!("momentum-alpha-v1")),
+        with("paper_trading", serde_json::json!(true)),
+        with("side", serde_json::json!("buy")),
+        with("quantity", serde_json::json!("0")),
         serde_json::json!({ "bogus": true }),
     ] {
         let err = tool.execute(bad, dummy_tool_context()).await.unwrap_err();
@@ -3078,10 +3098,10 @@ async fn test_propose_trade_tool() {
         .execute(
             serde_json::json!({
                 "instrument": "NSE:RELIANCE",
-                "side": "buy",
+                "side": "BUY",
                 "order_type": "market",
                 "quantity": "10",
-                "algo_id": "momentum-alpha-v1"
+                "mode": "paper"
             }),
             dummy_tool_context(),
         )
@@ -3112,6 +3132,13 @@ async fn test_strategy_manage_tool() {
         .get("strategy_manage")
         .expect("strategy_manage registered");
     assert_eq!(tool.traits().risk, ToolRisk::LocalWrite);
+    let del_plan = tool
+        .plan(
+            &serde_json::json!({"operation": "delete"}),
+            &tantra_agent_chat::tool::PlanContext::new(None),
+        )
+        .unwrap();
+    assert!(del_plan.confirm_each_call);
 
     // 1. create → inspect → list → delete round-trip.
     let create = tool

@@ -11,7 +11,8 @@ use crate::error::ChatError;
 
 /// Risk category of a tool operation (§5.5).
 ///
-/// NOTE: `Trade` and `FileWrite` are deliberately absent per NoFX principle.
+/// NOTE: `FileWrite` is deliberately absent per NoFX principle. `Trade` only queues
+/// an intent for human approval; it never places an order by itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolRisk {
@@ -23,6 +24,9 @@ pub enum ToolRisk {
     Execute,
     /// External boundary crossings (MCP stdio plugins, remote network resources).
     External,
+    /// Places or queues an order: always prompts, never eligible for a session grant,
+    /// never auto-allowed by a non-interactive policy.
+    Trade,
 }
 
 /// Override setting for user confirmation prompts.
@@ -155,6 +159,9 @@ pub struct PermissionPrompt {
     pub summary: String,
     /// Proposed input arguments.
     pub input: serde_json::Value,
+    /// Whether `AllowForSession` is honoured for this prompt (false for per-call tools).
+    #[serde(default)]
+    pub allow_session_grant: bool,
     /// Interactive responder channel.
     #[serde(skip)]
     pub responder: Option<PermissionResponder>,

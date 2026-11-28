@@ -215,6 +215,7 @@ impl ChatTool for PriceAlertTool {
     }
 
     fn plan(&self, input: &Value, _ctx: &PlanContext<'_>) -> Result<ToolPlan, ToolError> {
+        let is_delete = input.get("operation").and_then(Value::as_str) == Some("delete");
         let op = match input.get("operation").and_then(Value::as_str) {
             Some("add") => {
                 let inst = input
@@ -237,7 +238,12 @@ impl ChatTool for PriceAlertTool {
             ),
             _ => "Run a price-alert CRUD operation".to_string(),
         };
-        Ok(ToolPlan::new(op))
+        let plan = ToolPlan::new(op);
+        Ok(if is_delete {
+            plan.confirm_each_call()
+        } else {
+            plan
+        })
     }
 
     async fn execute(&self, input: Value, _ctx: ToolContext) -> Result<ToolOutput, ToolError> {

@@ -350,8 +350,15 @@ async fn handle_event(
             )
         }
         SessionEvent::PermissionRequested(mut prompt) => {
-            let decision =
-                ask_permission(cx, sid, &prompt.tool, &prompt.summary, &prompt.input).await;
+            let decision = ask_permission(
+                cx,
+                sid,
+                &prompt.tool,
+                &prompt.summary,
+                &prompt.input,
+                prompt.allow_session_grant,
+            )
+            .await;
             if let Some(responder) = prompt.responder.take() {
                 if let Err(e) = responder.respond(decision) {
                     tracing::warn!("permission responder failed: {e}");
@@ -370,6 +377,7 @@ async fn ask_permission(
     tool: &str,
     summary: &str,
     input: &Value,
+    allow_session_grant: bool,
 ) -> PermissionDecision {
     let deny = || PermissionDecision::Deny {
         feedback: Some("rejected by client".to_string()),
@@ -382,29 +390,33 @@ async fn ask_permission(
                 .title(summary.to_string())
                 .raw_input(input.clone()),
         ),
-        vec![
-            PermissionOption::new(
+        {
+            let mut options = vec![PermissionOption::new(
                 PermissionOptionId::new("allow_once"),
                 "Allow once",
                 PermissionOptionKind::AllowOnce,
-            ),
-            PermissionOption::new(
-                PermissionOptionId::new("allow_always"),
-                "Allow always",
-                PermissionOptionKind::AllowAlways,
-            ),
-            PermissionOption::new(
+            )];
+            if allow_session_grant {
+                options.push(PermissionOption::new(
+                    PermissionOptionId::new("allow_always"),
+                    "Allow always",
+                    PermissionOptionKind::AllowAlways,
+                ));
+            }
+            options.push(PermissionOption::new(
                 PermissionOptionId::new("reject_once"),
                 "Reject",
                 PermissionOptionKind::RejectOnce,
-            ),
-        ],
+            ));
+            options
+        },
     );
     match cx.send_request(req).block_task().await {
         Ok(resp) => match resp.outcome {
             RequestPermissionOutcome::Selected(s) => match &*s.option_id.0 {
                 "allow_once" => PermissionDecision::AllowOnce,
-                "allow_always" => PermissionDecision::AllowForSession,
+                "allow_always" if allow_session_grant => PermissionDecision::AllowForSession,
+                "allow_always" => PermissionDecision::AllowOnce,
                 _ => deny(),
             },
             _ => deny(),
