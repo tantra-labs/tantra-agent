@@ -27,5 +27,5 @@ A slot leak is a trivial denial of service. In-memory history is not restart-saf
 ## Related
 
 - Plan [0019](../plans/0019-unified-acp-agent-protocol.md) covers the protocol, not session lifecycle.
-- [0012](0012-propose-trade-untrusted-ai-boundary.md): grant semantics for `allow_always`.
+- 0012 (closed 2026-11-28): grant semantics for `allow_always`.
 - [0013](0013-llm-context-budget-retries-cost.md): history growth.

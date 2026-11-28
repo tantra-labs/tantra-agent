@@ -16,7 +16,7 @@ This plan closes those gaps in three phases and schedules three plan-only items 
 | Gap | Title | Kind | Severity |
 |---|---|---|---|
 | 0011 (closed 2026-11-28) | MCP stub tools fabricate results | design-flaw | high |
-| [0012](../gaps/0012-propose-trade-untrusted-ai-boundary.md) | `propose_trade` untrusted-AI boundary | design-flaw | high |
+| 0012 (closed 2026-11-28) | `propose_trade` untrusted-AI boundary | design-flaw | high |
 | [0013](../gaps/0013-llm-context-budget-retries-cost.md) | Context budget, retries and cost cap | design-flaw | high |
 | [0014](../gaps/0014-tool-result-trust-boundary.md) | Tool-result trust boundary | design-flaw | high |
 | [0015](../gaps/0015-llm-provider-secret-and-buffers.md) | Provider secret redaction and bounded buffers | design-flaw | medium |

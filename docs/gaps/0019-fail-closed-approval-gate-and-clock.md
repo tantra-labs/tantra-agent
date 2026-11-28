@@ -24,4 +24,4 @@ A caller who writes `JobScheduler::<_>::default()` or `permissive()` auto-approv
 ## Related
 
 - Root gap 0013 (risk/approval gating must be single and fail-closed).
-- [0012](0012-propose-trade-untrusted-ai-boundary.md): the chat-side approval boundary.
+- 0012 (closed 2026-11-28): the chat-side approval boundary.
