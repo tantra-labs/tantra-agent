@@ -1,6 +1,9 @@
 //! HTTP implementation of [`IndicatorLibraryPort`] against the runtime's canonical
 //! `/api/v2/studies/*` routes (the runtime supervises the Python library process).
 //!
+//! It also implements [`RunJobPort`] for the runtime's `/api/v2/backtests` and `/api/v2/sweeps`
+//! jobs.
+//!
 //! Hardening: explicit timeouts, TLS verification left on, bounded response bodies, and the
 //! bearer token (if any) is never logged or included in errors.
 
@@ -12,6 +15,7 @@ use tantra_agent_core::library::{
     DescribeFormat, IndicatorComputeRequest, IndicatorLibraryPort, LibraryDescribeRequest,
     LibraryPortError, LibrarySearchRequest, SignalStudyRequest,
 };
+use tantra_agent_core::run_jobs::{BacktestJobRequest, RunJobPort, SweepJobRequest};
 use tantra_agent_core::strategy_loop::{
     StrategyHedgeRequest, StrategyLoopEvalRequest, StrategyLoopPort, StrategyLoopPortError,
     StrategyLoopSweepRequest,
@@ -27,6 +31,10 @@ pub const RUNTIME_ROUTES: &[(&str, &str)] = &[
     ("POST", "/studies/strategy-loop/evaluate"),
     ("POST", "/studies/strategy-loop/sweep"),
     ("POST", "/studies/strategy-loop/recommend-hedge"),
+    ("POST", "/backtests"),
+    ("GET", "/backtests/{id}"),
+    ("POST", "/sweeps"),
+    ("GET", "/sweeps/{id}"),
 ];
 
 /// Maximum accepted response body size (16 MiB).
@@ -260,6 +268,34 @@ impl IndicatorLibraryPort for RuntimeLibraryClient {
 
     async fn signal_study(&self, request: SignalStudyRequest) -> Result<Value, LibraryPortError> {
         self.post("/api/v2/studies/signal-study", &request).await
+    }
+}
+
+#[async_trait::async_trait]
+impl RunJobPort for RuntimeLibraryClient {
+    async fn submit_backtest(
+        &self,
+        req: BacktestJobRequest,
+    ) -> Result<Value, StrategyLoopPortError> {
+        Ok(self.post("/api/v2/backtests", &req).await?)
+    }
+
+    async fn backtest_status(&self, run_id: &str) -> Result<Value, StrategyLoopPortError> {
+        let url = format!(
+            "{}/api/v2/backtests/{}",
+            self.base_url,
+            encode_segment(run_id)
+        );
+        Ok(self.send(self.http.get(url)).await?)
+    }
+
+    async fn submit_sweep(&self, req: SweepJobRequest) -> Result<Value, StrategyLoopPortError> {
+        Ok(self.post("/api/v2/sweeps", &req).await?)
+    }
+
+    async fn sweep_status(&self, job_id: &str) -> Result<Value, StrategyLoopPortError> {
+        let url = format!("{}/api/v2/sweeps/{}", self.base_url, encode_segment(job_id));
+        Ok(self.send(self.http.get(url)).await?)
     }
 }
 

@@ -8,6 +8,9 @@ use tantra_agent_core::library::{
     IndicatorComputeRequest, IndicatorLibraryPort, LibraryDescribeRequest, LibrarySearchRequest,
     SignalStudyRequest,
 };
+use tantra_agent_core::run_jobs::{
+    BacktestJobRequest, RunJobPort, SweepJobRequest, validate_run_id,
+};
 use tantra_agent_core::strategy_loop::{
     SceneAnnotateRequest, StrategyHedgeRequest, StrategyLoopEvalRequest, StrategyLoopPort,
     StrategyLoopSweepRequest, scene_annotation,
@@ -16,10 +19,9 @@ use tokio::sync::OnceCell;
 
 use crate::error::McpError;
 use crate::tools::{
-    AllocationToolService, AnalyticsToolService, BacktestDispatcherService,
-    DecisionExplainorService, DerivativesToolService, ForecastService, IndicatorCatalogService,
-    MetricsCalculatorService, RegimeToolService, SpecValidatorService, StrategyOptimizerService,
-    VolatilityToolService, list_tool_definitions,
+    AllocationToolService, AnalyticsToolService, DecisionExplainorService, DerivativesToolService,
+    ForecastService, IndicatorCatalogService, MetricsCalculatorService, RegimeToolService,
+    SpecValidatorService, VolatilityToolService, list_tool_definitions,
 };
 use tantra_agent_core::{
     DataReferenceStore, DisplayBlock, MetricItem, TantraResultEnvelope,
@@ -105,9 +107,7 @@ impl RpcError {
 pub struct McpServer {
     pub indicator_catalog: IndicatorCatalogService,
     pub spec_validator: SpecValidatorService,
-    pub backtest_dispatcher: BacktestDispatcherService,
     pub metrics_calculator: MetricsCalculatorService,
-    pub strategy_optimizer: StrategyOptimizerService,
     pub decision_explainor: DecisionExplainorService,
     pub forecast: ForecastService,
     pub analytics: AnalyticsToolService,
@@ -121,6 +121,7 @@ pub struct McpServer {
     /// Optional indicator library port (HTTP client to the runtime in production).
     library: Option<Arc<dyn IndicatorLibraryPort>>,
     loop_port: Option<Arc<dyn StrategyLoopPort>>,
+    run_jobs: Option<Arc<dyn RunJobPort>>,
     /// Lazily built library-extended catalog (populated on first use when a port is set).
     library_catalog: OnceCell<CoreIndicatorCatalog>,
 }
@@ -137,9 +138,7 @@ impl McpServer {
         Self {
             indicator_catalog: IndicatorCatalogService::new(),
             spec_validator: SpecValidatorService::new(None),
-            backtest_dispatcher: BacktestDispatcherService::new(),
             metrics_calculator: MetricsCalculatorService::new(),
-            strategy_optimizer: StrategyOptimizerService::new(),
             decision_explainor: DecisionExplainorService::new(),
             forecast: ForecastService::new(),
             analytics: AnalyticsToolService::new(),
@@ -150,6 +149,7 @@ impl McpServer {
             data_store: DataReferenceStore::new(),
             library: None,
             loop_port: None,
+            run_jobs: None,
             library_catalog: OnceCell::new(),
         }
     }
@@ -166,6 +166,68 @@ impl McpServer {
     pub fn with_loop_port(mut self, port: Arc<dyn StrategyLoopPort>) -> Self {
         self.loop_port = Some(port);
         self
+    }
+
+    /// Attach the runtime run-job port enabling `run_backtest`, `get_backtest_run`,
+    /// `optimize_strategy` and `get_sweep_job`.
+    pub fn with_run_job_port(mut self, port: Arc<dyn RunJobPort>) -> Self {
+        self.run_jobs = Some(port);
+        self
+    }
+
+    fn run_job_port(&self) -> Result<&Arc<dyn RunJobPort>, McpError> {
+        self.run_jobs.as_ref().ok_or_else(|| {
+            McpError::Unavailable(
+                "runtime run jobs not configured (set the tantra.jsonc runtime block)".to_string(),
+            )
+        })
+    }
+
+    async fn call_run_job_tool(
+        &self,
+        name: &str,
+        arguments: serde_json::Value,
+    ) -> Result<serde_json::Value, McpError> {
+        let bad = |e: serde_json::Error| McpError::InvalidArguments(e.to_string());
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct RunIdArgs {
+            run_id: String,
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct JobIdArgs {
+            job_id: String,
+        }
+        let (summary, data) = match name {
+            "run_backtest" => {
+                let req: BacktestJobRequest = serde_json::from_value(arguments).map_err(bad)?;
+                req.validate().map_err(McpError::from)?;
+                let data = self.run_job_port()?.submit_backtest(req).await;
+                ("Backtest job submitted to runtime", data)
+            }
+            "optimize_strategy" => {
+                let req: SweepJobRequest = serde_json::from_value(arguments).map_err(bad)?;
+                req.validate().map_err(McpError::from)?;
+                let data = self.run_job_port()?.submit_sweep(req).await;
+                ("Sweep job submitted to runtime", data)
+            }
+            "get_backtest_run" => {
+                let a: RunIdArgs = serde_json::from_value(arguments).map_err(bad)?;
+                validate_run_id(&a.run_id).map_err(McpError::from)?;
+                let data = self.run_job_port()?.backtest_status(&a.run_id).await;
+                ("Backtest run status", data)
+            }
+            _ => {
+                let a: JobIdArgs = serde_json::from_value(arguments).map_err(bad)?;
+                validate_run_id(&a.job_id).map_err(McpError::from)?;
+                let data = self.run_job_port()?.sweep_status(&a.job_id).await;
+                ("Sweep job status", data)
+            }
+        };
+        let data = data.map_err(McpError::from)?;
+        let envelope = TantraResultEnvelope::ok(summary.to_string(), data);
+        serde_json::to_value(envelope).map_err(McpError::Json)
     }
 
     fn loop_port(&self) -> Result<&Arc<dyn StrategyLoopPort>, McpError> {
@@ -408,6 +470,9 @@ impl McpServer {
             | "strategy_hedge_recommend"
             | "chart_scene_annotate"
             | "present_view" => return self.call_loop_tool(name, arguments).await,
+            "run_backtest" | "get_backtest_run" | "optimize_strategy" | "get_sweep_job" => {
+                return self.call_run_job_tool(name, arguments).await;
+            }
             "get_indicator_catalog" => match self.library_catalog().await {
                 Some(c) => self.indicator_catalog.get_catalog_json_with(c),
                 None => self.indicator_catalog.get_catalog_json(),
@@ -421,15 +486,6 @@ impl McpServer {
                     None => self.spec_validator.validate(sm)?,
                 }
             }
-            "run_backtest" => {
-                let sm = arguments.get("strategy_manifest").ok_or_else(|| {
-                    McpError::InvalidArguments("missing strategy_manifest".to_string())
-                })?;
-                let rc = arguments
-                    .get("run_config")
-                    .ok_or_else(|| McpError::InvalidArguments("missing run_config".to_string()))?;
-                self.backtest_dispatcher.dispatch(sm, rc)?
-            }
             "evaluate_metrics" => {
                 let tl = arguments
                     .get("trade_log")
@@ -437,15 +493,6 @@ impl McpServer {
                 let re = arguments.get("risk_engine_state");
                 let cfg = arguments.get("config");
                 self.metrics_calculator.compute(tl, re, cfg)?
-            }
-            "optimize_strategy" => {
-                let sm = arguments.get("strategy_manifest").ok_or_else(|| {
-                    McpError::InvalidArguments("missing strategy_manifest".to_string())
-                })?;
-                let oc = arguments.get("optimization_config").ok_or_else(|| {
-                    McpError::InvalidArguments("missing optimization_config".to_string())
-                })?;
-                self.strategy_optimizer.optimize(sm, oc)?
             }
             "explain_decision" => {
                 let decision = arguments
@@ -498,9 +545,7 @@ impl McpServer {
         let summary = match name {
             "get_indicator_catalog" => "Indicator catalog".to_string(),
             "check_spec" => "Strategy specification validation".to_string(),
-            "run_backtest" => "Backtest dispatched".to_string(),
             "evaluate_metrics" => "Performance metrics computed".to_string(),
-            "optimize_strategy" => "Strategy optimization started".to_string(),
             "explain_decision" => "Decision explanation".to_string(),
             _ => name.to_string(),
         };

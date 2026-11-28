@@ -28,6 +28,7 @@ pub mod ports;
 pub mod prompt;
 pub mod ref_store;
 pub mod result;
+pub mod run_jobs;
 pub mod strategy_loop;
 pub mod tool;
 pub mod view;
@@ -59,6 +60,7 @@ pub use result::{
     CodeDiffHunk, DisplayBlock, ExecutionMeta, MetricItem, ResultStatus, TantraResultEnvelope,
     ViewKind,
 };
+pub use run_jobs::{BacktestJobRequest, RunJobPort, SweepJobRequest};
 pub use strategy_loop::{
     SceneAnnotateRequest, StrategyHedgeRequest, StrategyLoopBounds, StrategyLoopEvalRequest,
     StrategyLoopPort, StrategyLoopPortError, StrategyLoopPortErrorKind, StrategyLoopSweepRequest,

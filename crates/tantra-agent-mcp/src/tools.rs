@@ -3,13 +3,14 @@
 //! Tools:
 //! - `get_indicator_catalog`: Returns JSON vocabulary of approved indicators and acceptable parameter bounds.
 //! - `check_spec`: Validates strategy syntax and parameter ranges without running backtest.
-//! - `run_backtest`: Dispatches backtest request to honba-ya actor runtime / backtest engine.
+//! - `run_backtest`: Submits a backtest job to the Tantra runtime (`POST /api/v2/backtests`).
+//! - `get_backtest_run`: Reads a backtest run's status/results from the runtime.
 //! - `evaluate_metrics`: Computes un-cherrypicked statistics: Sharpe, Sortino, Max Drawdown, Win Rate, OTR, DSR, PBO.
-//! - `optimize_strategy`: Triggers genetic or Bayesian parameter sweep in honba-ya.
+//! - `optimize_strategy`: Submits a parameter sweep job to the runtime (`POST /api/v2/sweeps`).
+//! - `get_sweep_job`: Reads a sweep job's status/report from the runtime.
 //! - `explain_decision`: Returns exact prompt, market context, and risk check for a historical trade decision.
 
 use std::collections::{BTreeMap, HashMap};
-use std::time::Duration;
 
 use tantra_agent_analytics::{
     ChangePointConfig, CopulaConfig, CopulaFamily, FactorReturnPanel, HmmConfig,
@@ -24,7 +25,6 @@ use chrono::Utc;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use uuid::Uuid;
 
 use tantra_agent_core::indicators::{
     IndicatorCatalog as CoreIndicatorCatalog, IndicatorInvocation, StrategySpec as CoreStrategySpec,
@@ -98,45 +98,34 @@ pub fn list_tool_definitions() -> Vec<serde_json::Value> {
         }),
         json!({
             "name": "run_backtest",
-            "description": "Dispatches backtest request to honba-ya backtest engine and returns progress",
+            "description": "Submits a backtest job to the Tantra runtime and returns the runtime's response (run id and status). Results are only what the runtime reports. Errors when no runtime is configured.",
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
-                    "strategy_manifest": {
-                        "type": "object",
-                        "description": "The verified strategy manifest",
-                        "required": ["name"],
-                        "properties": {
-                            "name": { "type": "string" },
-                            "api_version": { "type": "string" }
-                        }
-                    },
-                    "run_config": {
-                        "type": "object",
-                        "properties": {
-                            "seed": { "type": "integer" },
-                            "account": {
-                                "type": "object",
-                                "properties": {
-                                    "starting_cash": { "type": "number" },
-                                    "currency": { "type": "string" }
-                                },
-                                "required": ["starting_cash"]
-                            },
-                            "execution": {
-                                "type": "object",
-                                "properties": {
-                                    "cost_model_version": { "type": "string" },
-                                    "fill_model": { "type": "string" },
-                                    "apply_statutory_costs": { "type": "boolean" },
-                                    "t_plus_1_settlement": { "type": "boolean" }
-                                }
-                            }
-                        },
-                        "required": ["account"]
-                    }
+                    "strategy": { "type": "string", "description": "Strategy name or manifest id" },
+                    "universe": { "type": "string" },
+                    "start": { "type": "string" },
+                    "end": { "type": "string" },
+                    "bar_spec": { "type": "string", "description": "e.g. 1d" },
+                    "initial_capital": { "type": "string", "description": "Decimal string" },
+                    "seed": { "type": "integer", "minimum": 1 },
+                    "fill_model": { "type": "string", "enum": ["bar_fill", "bar_fill_through", "l2", "none"] },
+                    "commission_per_fill": { "type": "string", "description": "Decimal string" },
+                    "slippage_bps": { "type": "string", "description": "Decimal string" },
+                    "data_ref": { "type": "string" }
                 },
-                "required": ["strategy_manifest", "run_config"]
+                "required": ["strategy", "universe", "start", "end", "seed"]
+            }
+        }),
+        json!({
+            "name": "get_backtest_run",
+            "description": "Reads a backtest run's status and results from the Tantra runtime. Results are only what the runtime reports. Errors when no runtime is configured.",
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": { "run_id": { "type": "string" } },
+                "required": ["run_id"]
             }
         }),
         json!({
@@ -182,31 +171,38 @@ pub fn list_tool_definitions() -> Vec<serde_json::Value> {
         }),
         json!({
             "name": "optimize_strategy",
-            "description": "Triggers genetic or Bayesian parameter sweep in honba-ya",
+            "description": "Submits a parameter sweep job to the Tantra runtime and returns the runtime's response (job id and status). Results are only what the runtime reports. Errors when no runtime is configured.",
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
-                    "strategy_manifest": {
+                    "strategy": { "type": "string" },
+                    "universe": { "type": "string" },
+                    "start": { "type": "string" },
+                    "end": { "type": "string" },
+                    "bar_spec": { "type": "string" },
+                    "initial_capital": { "type": "string", "description": "Decimal string" },
+                    "params": {
                         "type": "object",
-                        "required": ["name"],
-                        "properties": {
-                            "name": { "type": "string" }
-                        }
+                        "description": "Parameter name to [low, high, step]",
+                        "minProperties": 1,
+                        "maxProperties": 16,
+                        "additionalProperties": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 }
                     },
-                    "optimization_config": {
-                        "type": "object",
-                        "properties": {
-                            "algorithm": {
-                                "type": "string",
-                                "enum": ["genetic", "bayesian"]
-                            },
-                            "trials": { "type": "integer" },
-                            "seed": { "type": "integer" }
-                        },
-                        "required": ["algorithm", "trials"]
-                    }
+                    "trials": { "type": "integer", "minimum": 1, "maximum": 512 },
+                    "seed": { "type": "integer", "minimum": 1 }
                 },
-                "required": ["strategy_manifest", "optimization_config"]
+                "required": ["strategy", "params", "trials", "seed"]
+            }
+        }),
+        json!({
+            "name": "get_sweep_job",
+            "description": "Reads a sweep job's status and report from the Tantra runtime. Results are only what the runtime reports. Errors when no runtime is configured.",
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": { "job_id": { "type": "string" } },
+                "required": ["job_id"]
             }
         }),
         json!({
@@ -1203,60 +1199,6 @@ impl SpecValidatorService {
     }
 }
 
-/// Backtest Dispatcher for honba-ya runtime integration.
-pub struct BacktestDispatcherService {
-    #[allow(dead_code)]
-    max_timeout: Duration,
-}
-
-impl Default for BacktestDispatcherService {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl BacktestDispatcherService {
-    pub fn new() -> Self {
-        Self {
-            max_timeout: Duration::from_secs(300),
-        }
-    }
-
-    pub fn dispatch(
-        &self,
-        strategy_manifest: &serde_json::Value,
-        run_config: &serde_json::Value,
-    ) -> Result<serde_json::Value, McpError> {
-        let strategy_name = strategy_manifest
-            .get("name")
-            .and_then(|v| v.as_str())
-            .unwrap_or("unnamed_strategy");
-
-        let seed = run_config
-            .get("seed")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(42);
-        let starting_cash = run_config
-            .get("account")
-            .and_then(|a| a.get("starting_cash"))
-            .and_then(|v| v.as_f64())
-            .unwrap_or(1_000_000.0);
-
-        let backtest_id = Uuid::new_v4().to_string();
-
-        Ok(json!({
-            "backtest_id": backtest_id,
-            "status": "queued",
-            "strategy_name": strategy_name,
-            "seed": seed,
-            "starting_cash": starting_cash,
-            "statutory_costs_enforced": true,
-            "settlement_timing": "T+1",
-            "message": "Backtest dispatched to honba-ya actor runtime"
-        }))
-    }
-}
-
 /// Metrics Calculator service for un-cherrypicked statistics.
 pub struct MetricsCalculatorService;
 
@@ -1439,60 +1381,6 @@ impl MetricsCalculatorService {
             "pbo": round4(pbo),
             "total_trades": trades_arr.len(),
             "expected_max_sharpe": round4(expected_max_sr)
-        }))
-    }
-}
-
-/// Strategy Optimizer for parameter sweep in honba-ya.
-pub struct StrategyOptimizerService;
-
-impl Default for StrategyOptimizerService {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl StrategyOptimizerService {
-    pub fn new() -> Self {
-        Self
-    }
-
-    pub fn optimize(
-        &self,
-        strategy_manifest: &serde_json::Value,
-        optimization_config: &serde_json::Value,
-    ) -> Result<serde_json::Value, McpError> {
-        let strategy_name = strategy_manifest
-            .get("name")
-            .and_then(|v| v.as_str())
-            .unwrap_or("strategy");
-
-        let algorithm = optimization_config
-            .get("algorithm")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| McpError::InvalidArguments("missing algorithm".to_string()))?;
-
-        let trials = optimization_config
-            .get("trials")
-            .and_then(|v| v.as_u64())
-            .ok_or_else(|| McpError::InvalidArguments("missing trials".to_string()))?
-            .max(1);
-
-        let seed = optimization_config
-            .get("seed")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(42);
-
-        let job_id = format!("sweep_{}_{}_{}", algorithm, trials, seed);
-
-        Ok(json!({
-            "job_id": job_id,
-            "status": "started",
-            "strategy": strategy_name,
-            "algorithm": algorithm,
-            "total_trials": trials,
-            "seed": seed,
-            "message": "Optimization sweep queued in honba-ya runtime"
         }))
     }
 }

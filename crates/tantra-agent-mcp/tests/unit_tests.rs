@@ -62,6 +62,8 @@ async fn test_mcp_tools_list() {
         assert!(tool_names.contains(&"evaluate_metrics"));
         assert!(tool_names.contains(&"optimize_strategy"));
         assert!(tool_names.contains(&"explain_decision"));
+        assert!(tool_names.contains(&"get_backtest_run"));
+        assert!(tool_names.contains(&"get_sweep_job"));
         assert!(tool_names.contains(&"tantra_forecast_series"));
     } else {
         panic!("unexpected response type");
@@ -186,47 +188,38 @@ async fn test_tool_check_spec_valid_and_invalid() {
     }
 }
 
-#[tokio::test]
-async fn test_tool_run_backtest() {
+async fn assert_unwired_not_configured(name: &str, arguments: serde_json::Value) {
     let server = McpServer::new();
     let msg = RpcMessage::Request {
         id: json!(6),
         method: "tools/call".to_string(),
-        params: json!({
-            "name": "run_backtest",
-            "arguments": {
-                "strategy_manifest": {
-                    "name": "NIFTY_TREND_V1"
-                },
-                "run_config": {
-                    "seed": 1337,
-                    "account": {
-                        "starting_cash": 2500000.0,
-                        "currency": "INR"
-                    },
-                    "execution": {
-                        "apply_statutory_costs": true,
-                        "t_plus_1_settlement": true
-                    }
-                }
-            }
-        }),
+        params: json!({ "name": name, "arguments": arguments }),
     };
-
     let resp = server.handle_message(&msg).await.expect("response");
-    if let RpcMessage::Response { result, error, .. } = resp {
-        assert!(error.is_none());
-        let res = result.unwrap();
-        let structured = &res["structuredContent"];
-        let data = &structured["data"];
-        assert_eq!(data["status"], "queued");
-        assert_eq!(data["strategy_name"], "NIFTY_TREND_V1");
-        assert_eq!(data["statutory_costs_enforced"], true);
-        assert_eq!(data["settlement_timing"], "T+1");
-        assert!(data["backtest_id"].is_string());
-    } else {
-        panic!("unexpected response type");
+    match resp {
+        RpcMessage::Response {
+            error: Some(e),
+            result: None,
+            ..
+        } => assert!(e.message.contains("not configured"), "{}", e.message),
+        other => panic!("expected error response, got {other:?}"),
     }
+}
+
+#[tokio::test]
+async fn test_tool_run_backtest_unwired_errors() {
+    assert_unwired_not_configured(
+        "run_backtest",
+        json!({
+            "strategy": "NIFTY_TREND_V1",
+            "universe": "nifty50",
+            "start": "2024-01-01",
+            "end": "2024-06-30",
+            "initial_capital": "2500000",
+            "seed": 1337
+        }),
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -275,42 +268,17 @@ async fn test_tool_evaluate_metrics() {
 }
 
 #[tokio::test]
-async fn test_tool_optimize_strategy() {
-    let server = McpServer::new();
-    let msg = RpcMessage::Request {
-        id: json!(8),
-        method: "tools/call".to_string(),
-        params: json!({
-            "name": "optimize_strategy",
-            "arguments": {
-                "strategy_manifest": { "name": "CPR_BREAKOUT" },
-                "optimization_config": {
-                    "algorithm": "genetic",
-                    "trials": 50,
-                    "seed": 99
-                }
-            }
+async fn test_tool_optimize_strategy_unwired_errors() {
+    assert_unwired_not_configured(
+        "optimize_strategy",
+        json!({
+            "strategy": "CPR_BREAKOUT",
+            "params": { "period": [5, 50, 5] },
+            "trials": 50,
+            "seed": 99
         }),
-    };
-
-    let resp = server.handle_message(&msg).await.expect("response");
-    if let RpcMessage::Response { result, error, .. } = resp {
-        assert!(error.is_none());
-        let res = result.unwrap();
-        let structured = &res["structuredContent"];
-        let data = &structured["data"];
-        assert_eq!(data["status"], "started");
-        assert_eq!(data["algorithm"], "genetic");
-        assert_eq!(data["total_trials"], 50);
-        assert!(
-            data["job_id"]
-                .as_str()
-                .unwrap()
-                .contains("sweep_genetic_50_99")
-        );
-    } else {
-        panic!("unexpected response type");
-    }
+    )
+    .await;
 }
 
 #[tokio::test]
