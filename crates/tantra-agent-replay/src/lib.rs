@@ -15,6 +15,7 @@
 
 pub mod audit;
 pub mod cache;
+pub mod decision_audit;
 pub mod error;
 pub mod fixture;
 pub mod replayer;
@@ -24,6 +25,11 @@ pub use audit::{
     hash_request, verify_hash_chain,
 };
 pub use cache::{InMemoryPromptCache, JsonlPromptCache, PromptCache, SqlitePromptCache};
+pub use decision_audit::{
+    DecisionAuditEntry, DecisionAuditKey, DecisionAuditReader, DecisionAuditWriter,
+    InMemoryDecisionAuditStore, RecordedRiskOutcome, RiskOutcome, SqliteDecisionAuditStore,
+    parse_record_hash,
+};
 pub use error::ReplayError;
 pub use fixture::{FixtureWorkload, OmnirouteFixture, OmnirouteFixtureSet};
 pub use replayer::{PromptReplayer, ReplayMode};

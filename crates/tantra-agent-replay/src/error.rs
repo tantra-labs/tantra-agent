@@ -62,6 +62,14 @@ pub enum ReplayError {
     #[error("Decision parsing failed: {0}")]
     DecisionParse(String),
 
+    /// Malformed lookup key (e.g. bad record hash hex).
+    #[error("invalid key: {0}")]
+    InvalidKey(String),
+
+    /// An append-only entry already exists (e.g. risk outcome recorded twice).
+    #[error("duplicate entry for record {0}")]
+    Duplicate(String),
+
     /// A fixture or recorded decision was refused by the pre-trade risk gate.
     #[error("risk gate refused: {0}")]
     RiskRejected(String),
