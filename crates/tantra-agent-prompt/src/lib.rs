@@ -1,9 +1,11 @@
 //! Prompt templates, chat system prompts, and context section renderers.
 
 pub mod persona;
+pub mod specialists;
 
 use chrono::{DateTime, Utc};
 pub use persona::AgentPersona;
+pub use specialists::{prompt_by_name, render_prompt, specialist_by_id, specialist_specs};
 use tantra_agent_core::{MemoryEntry, MemoryKind, Placement, PromptSection, ScoredMemory};
 
 /// Legacy prompt template helper supporting `{{context}}` placeholder substitution.

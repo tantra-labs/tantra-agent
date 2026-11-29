@@ -19,6 +19,7 @@ tracing.workspace = true
 tantra-core.workspace = true
 tantra-risk.workspace = true
 tantra-agent-core = { path = "../tantra-agent-core" }
+tantra-agent-prompt = { path = "../tantra-agent-prompt" }
 tantra-agent-chat = { path = "../tantra-agent-chat" }
 tantra-agent-replay = { path = "../tantra-agent-replay" }
 tantra-agent-analytics = { path = "../tantra-agent-analytics" }

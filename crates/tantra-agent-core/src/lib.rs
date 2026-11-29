@@ -17,6 +17,7 @@
 //! - Local financial memory engine (`memory`) layered over the `MemoryStore` port.
 //!   (implementation in `src/memory/`)
 
+pub mod agent_spec;
 pub mod decision;
 pub mod dossier_sink;
 pub mod error;
@@ -36,6 +37,7 @@ pub mod tool;
 pub mod tool_catalog;
 pub mod view;
 
+pub use agent_spec::{AgentBudget, AgentSpec, OutputContract, SpecPrompt, SpecPromptArgument};
 pub use decision::{
     DecisionParser, SEBI_ALGO_ID_REGEX, extract_json_payload, is_valid_sebi_algo_id,
 };

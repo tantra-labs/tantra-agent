@@ -680,6 +680,7 @@ impl McpServer {
                     "protocolVersion": "2024-11-05",
                     "capabilities": {
                         "tools": { "listChanged": false },
+                        "prompts": { "listChanged": false },
                         "logging": {}
                     },
                     "serverInfo": {
@@ -691,6 +692,66 @@ impl McpServer {
                     id,
                     result: Some(result),
                     error: None,
+                }
+            }
+            "prompts/list" => {
+                let prompts: Vec<serde_json::Value> = tantra_agent_prompt::specialist_specs()
+                    .into_iter()
+                    .filter_map(|s| s.prompt)
+                    .map(|p| {
+                        json!({
+                            "name": p.name,
+                            "description": p.description,
+                            "arguments": p.arguments.iter().map(|a| json!({
+                                "name": a.name,
+                                "description": a.description,
+                                "required": a.required,
+                            })).collect::<Vec<_>>(),
+                        })
+                    })
+                    .collect();
+                RpcMessage::Response {
+                    id,
+                    result: Some(json!({ "prompts": prompts })),
+                    error: None,
+                }
+            }
+            "prompts/get" => {
+                let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                let Some((spec, prompt)) = tantra_agent_prompt::prompt_by_name(name) else {
+                    return RpcMessage::Response {
+                        id,
+                        result: None,
+                        error: Some(RpcError::invalid_params(format!("unknown prompt: {name}"))),
+                    };
+                };
+                let mut args = std::collections::BTreeMap::new();
+                if let Some(obj) = params.get("arguments").and_then(|v| v.as_object()) {
+                    for (k, v) in obj {
+                        let val = v.as_str().map_or_else(|| v.to_string(), str::to_string);
+                        args.insert(k.clone(), val);
+                    }
+                }
+                match tantra_agent_prompt::render_prompt(&prompt, &args) {
+                    Ok(text) => RpcMessage::Response {
+                        id,
+                        result: Some(json!({
+                            "description": prompt.description,
+                            "messages": [{
+                                "role": "user",
+                                "content": {
+                                    "type": "text",
+                                    "text": format!("{}\n\n{}", spec.system_prompt, text),
+                                }
+                            }]
+                        })),
+                        error: None,
+                    },
+                    Err(err) => RpcMessage::Response {
+                        id,
+                        result: None,
+                        error: Some(RpcError::invalid_params(err)),
+                    },
                 }
             }
             "tools/list" => {
