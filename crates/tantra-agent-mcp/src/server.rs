@@ -23,6 +23,7 @@ use crate::tools::{
     IndicatorCatalogService, MetricsCalculatorService, RegimeToolService, SpecValidatorService,
     VolatilityToolService, explain_audit_entry, list_tool_definitions,
 };
+use tantra_agent_core::quant_ports::{AllocationEnginePort, OptionPricingPort};
 use tantra_agent_core::{
     DataReferenceStore, DisplayBlock, MetricItem, TantraResultEnvelope,
     jq::apply_jq_filter as apply_jq,
@@ -166,6 +167,19 @@ impl McpServer {
     /// tools.
     pub fn with_loop_port(mut self, port: Arc<dyn StrategyLoopPort>) -> Self {
         self.loop_port = Some(port);
+        self
+    }
+
+    /// Attach the allocation engine backing `tantra_portfolio_optimize` and
+    /// `tantra_multi_period_optimize`.
+    pub fn with_allocation_engine(mut self, engine: Arc<dyn AllocationEnginePort>) -> Self {
+        self.allocation = AllocationToolService::with_engine(engine);
+        self
+    }
+
+    /// Attach the option pricing engine backing `tantra_price_derivatives`.
+    pub fn with_option_pricing(mut self, pricing: Arc<dyn OptionPricingPort>) -> Self {
+        self.derivatives = DerivativesToolService::with_pricing(pricing);
         self
     }
 

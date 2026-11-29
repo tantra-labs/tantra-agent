@@ -11,6 +11,7 @@
 //! - `explain_decision`: Explains a recorded decision from the decision audit WAL (prompt, response, parsed Decision, recorded risk outcome).
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use tantra_agent_analytics::{
     ChangePointConfig, CopulaConfig, CopulaFamily, FactorReturnPanel, HmmConfig,
@@ -29,15 +30,15 @@ use serde_json::json;
 use tantra_agent_core::indicators::{
     IndicatorCatalog as CoreIndicatorCatalog, IndicatorInvocation, StrategySpec as CoreStrategySpec,
 };
+use tantra_agent_core::quant_ports::{
+    AllocationEnginePort, AllocationObjectiveSpec, AllocationProblem, MultiPeriodConfig,
+    OptionPricingParams, OptionPricingPort, QuantPortError, WeightBound,
+};
 use tantra_agent_core::{DisplayBlock, MetricItem, TantraResultEnvelope};
 use tantra_agent_forecast::{ForecastConfig, ForecastModel, fit_and_forecast};
 use tantra_agent_replay::{DecisionAuditEntry, RiskOutcome};
 use tantra_core::Decision;
 use tantra_core::{Exchange, InstrumentId, OptionType, Price, QuantSeries};
-use tantra_ledger_allocation::{
-    AllocationError, AllocationObjective, Constraint, MpoConfig, PortfolioState,
-};
-use tantra_market_pricing::{BlackScholesModel, PriceParams, PricingModel};
 use tantra_risk::RiskEngine;
 
 use crate::error::McpError;
@@ -1569,13 +1570,59 @@ pub struct DerivativesPricingResult {
 }
 
 /// Derivatives Pricing Service for European options and Greeks calculations.
-#[derive(Clone, Debug, Default)]
-pub struct DerivativesToolService;
+#[derive(Clone, Default)]
+pub struct DerivativesToolService {
+    pricing: Option<Arc<dyn OptionPricingPort>>,
+}
+
+impl std::fmt::Debug for DerivativesToolService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DerivativesToolService")
+            .field("pricing_configured", &self.pricing.is_some())
+            .finish()
+    }
+}
+
+/// Maps a quant port error onto the MCP error contract.
+fn map_quant_err(e: QuantPortError) -> McpError {
+    match e {
+        QuantPortError::InvalidArgument(msg) => McpError::InvalidArguments(msg),
+        QuantPortError::Infeasible(msg) => {
+            McpError::InvalidArguments(format!("infeasible constraints: {msg}"))
+        }
+        QuantPortError::NotImplemented(msg) => {
+            McpError::Internal(format!("objective not implemented: {msg}"))
+        }
+        QuantPortError::SingularCovariance => {
+            McpError::Internal("covariance matrix is singular or not positive-definite".to_string())
+        }
+        QuantPortError::InsufficientHistory { needed, got } => {
+            McpError::InvalidArguments(format!("insufficient history: needed {needed}, got {got}"))
+        }
+        QuantPortError::Calculation(msg) => {
+            McpError::InvalidArguments(format!("calculation error: {msg}"))
+        }
+        QuantPortError::Unavailable {
+            capability,
+            gap_ref,
+        } => McpError::Unavailable(format!(
+            "{capability} engine not configured (see {gap_ref})"
+        )),
+        other => McpError::Internal(other.to_string()),
+    }
+}
 
 impl DerivativesToolService {
-    /// Creates a new derivatives pricing service.
+    /// Creates a derivatives pricing service with no pricing engine configured.
     pub fn new() -> Self {
-        Self
+        Self { pricing: None }
+    }
+
+    /// Creates a derivatives pricing service backed by the given pricing engine.
+    pub fn with_pricing(pricing: Arc<dyn OptionPricingPort>) -> Self {
+        Self {
+            pricing: Some(pricing),
+        }
     }
 
     /// Prices an option and returns full Greeks and moneyness diagnostics.
@@ -1655,7 +1702,7 @@ impl DerivativesToolService {
             }
         };
 
-        let params = PriceParams {
+        let params = OptionPricingParams {
             spot: Price::try_new(spot)
                 .map_err(|e| McpError::InvalidArguments(format!("invalid spot: {e}")))?,
             strike: Price::try_new(strike)
@@ -1667,9 +1714,18 @@ impl DerivativesToolService {
             option_type,
         };
 
-        let greeks = BlackScholesModel
-            .greeks(&params)
-            .map_err(|e| McpError::InvalidArguments(format!("derivatives pricing error: {e}")))?;
+        let pricing = self.pricing.as_ref().ok_or_else(|| {
+            McpError::Unavailable(
+                "option pricing engine not configured; wired by the tantra-runtime composition root (tantra-agent gap 0022)"
+                    .to_string(),
+            )
+        })?;
+        let greeks = pricing.greeks(&params).map_err(|e| match e {
+            QuantPortError::Calculation(msg) => {
+                McpError::InvalidArguments(format!("derivatives pricing error: {msg}"))
+            }
+            other => map_quant_err(other),
+        })?;
 
         let hundred = Decimal::from(100);
         let trading_days = Decimal::from(252);
@@ -2570,7 +2626,9 @@ pub struct MpoOptimizationResult {
 }
 
 /// Portfolio allocation and optimization service (Plan 0007 Track 1 Phase 2).
-pub struct AllocationToolService;
+pub struct AllocationToolService {
+    engine: Option<Arc<dyn AllocationEnginePort>>,
+}
 
 impl Default for AllocationToolService {
     fn default() -> Self {
@@ -2578,49 +2636,56 @@ impl Default for AllocationToolService {
     }
 }
 
+impl std::fmt::Debug for AllocationToolService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AllocationToolService")
+            .field("engine_configured", &self.engine.is_some())
+            .finish()
+    }
+}
+
 impl AllocationToolService {
+    /// Creates an allocation service with no engine configured.
     pub fn new() -> Self {
-        Self
+        Self { engine: None }
     }
 
-    /// Solves portfolio allocation using pure Decimal arithmetic via `tantra-ledger-allocation`.
+    /// Creates an allocation service backed by the given engine.
+    pub fn with_engine(engine: Arc<dyn AllocationEnginePort>) -> Self {
+        Self {
+            engine: Some(engine),
+        }
+    }
+
+    fn engine(&self) -> Result<&Arc<dyn AllocationEnginePort>, McpError> {
+        self.engine.as_ref().ok_or_else(|| {
+            McpError::Unavailable(
+                "allocation engine not configured; wired by the tantra-runtime composition root (tantra-agent gap 0022)"
+                    .to_string(),
+            )
+        })
+    }
+
+    /// Solves portfolio allocation through the injected [`AllocationEnginePort`].
     pub fn optimize(&self, args: &serde_json::Value) -> Result<serde_json::Value, McpError> {
         let AllocationInput {
             objective_str,
-            objective,
             risk_free_rate,
             instruments,
             expected_returns,
             covariance,
-            constraints,
-            state,
+            problem,
             ..
         } = parse_allocation_input(args, "mean_variance")?;
         let n = instruments.len();
         let target_return = args.get("target_return").and_then(parse_decimal);
 
-        let target = tantra_ledger_allocation::optimize(objective, &constraints, &state).map_err(
-            |e| match e {
-                AllocationError::InvalidArgument(msg) => McpError::InvalidArguments(msg),
-                AllocationError::InfeasibleConstraints(msg) => {
-                    McpError::InvalidArguments(format!("infeasible constraints: {msg}"))
-                }
-                AllocationError::NotImplemented(msg) => {
-                    McpError::Internal(format!("objective not implemented: {msg}"))
-                }
-                AllocationError::SingularCovariance => McpError::Internal(
-                    "covariance matrix is singular or not positive-definite".to_string(),
-                ),
-                AllocationError::InsufficientHistory { needed, got } => McpError::InvalidArguments(
-                    format!("insufficient history: needed {needed}, got {got}"),
-                ),
-            },
-        )?;
+        let weights = self.engine()?.optimize(&problem).map_err(map_quant_err)?;
 
         let mut weights_vec = Vec::with_capacity(n);
         let mut weights_map = BTreeMap::new();
         for inst in &instruments {
-            let w = target.weights.get(inst).copied().unwrap_or(Decimal::ZERO);
+            let w = weights.get(inst).copied().unwrap_or(Decimal::ZERO);
             weights_vec.push(w);
             weights_map.insert(inst.symbol().to_string(), w);
         }
@@ -2771,9 +2836,7 @@ impl AllocationToolService {
     ) -> Result<serde_json::Value, McpError> {
         let AllocationInput {
             objective_str,
-            objective,
-            constraints,
-            state,
+            problem,
             ..
         } = parse_allocation_input(args, "risk_parity")?;
 
@@ -2793,35 +2856,17 @@ impl AllocationToolService {
             .unwrap_or(Decimal::new(1, 4));
         let max_turnover_per_period = args.get("max_turnover_per_period").and_then(parse_decimal);
 
-        let config = MpoConfig {
+        let config = MultiPeriodConfig {
             periods,
             transaction_cost,
             turnover_penalty,
             max_turnover_per_period,
-            ..Default::default()
         };
 
-        let result = tantra_ledger_allocation::multi_period_optimize(
-            objective,
-            &constraints,
-            &state,
-            &config,
-        )
-        .map_err(|e| match e {
-            AllocationError::InvalidArgument(msg) => McpError::InvalidArguments(msg),
-            AllocationError::InfeasibleConstraints(msg) => {
-                McpError::InvalidArguments(format!("infeasible constraints: {msg}"))
-            }
-            AllocationError::NotImplemented(msg) => {
-                McpError::Internal(format!("objective not implemented: {msg}"))
-            }
-            AllocationError::SingularCovariance => McpError::Internal(
-                "covariance matrix is singular or not positive-definite".to_string(),
-            ),
-            AllocationError::InsufficientHistory { needed, got } => McpError::InvalidArguments(
-                format!("insufficient history: needed {needed}, got {got}"),
-            ),
-        })?;
+        let result = self
+            .engine()?
+            .multi_period_optimize(&problem, &config)
+            .map_err(map_quant_err)?;
 
         let steps: Vec<MpoStepResult> = result
             .steps
@@ -2904,13 +2949,11 @@ impl AllocationToolService {
 /// multi-period optimization tools.
 struct AllocationInput {
     objective_str: String,
-    objective: AllocationObjective,
     risk_free_rate: Decimal,
     instruments: Vec<InstrumentId>,
     expected_returns: Option<Vec<Decimal>>,
     covariance: Vec<Vec<Decimal>>,
-    constraints: Vec<Constraint>,
-    state: PortfolioState,
+    problem: AllocationProblem,
 }
 
 /// Parses and validates the shared allocation tool arguments (covariance
@@ -3015,10 +3058,10 @@ fn parse_allocation_input(
                     "mean_variance objective requires expected_returns array".to_string(),
                 ));
             }
-            AllocationObjective::MeanVariance { risk_free_rate }
+            AllocationObjectiveSpec::MeanVariance { risk_free_rate }
         }
-        "risk_parity" => AllocationObjective::RiskParity,
-        "hrp" => AllocationObjective::Hrp,
+        "risk_parity" => AllocationObjectiveSpec::RiskParity,
+        "hrp" => AllocationObjectiveSpec::Hrp,
         other => {
             return Err(McpError::InvalidArguments(format!(
                 "unknown objective '{other}': expected 'mean_variance', 'risk_parity', or 'hrp'"
@@ -3050,15 +3093,7 @@ fn parse_allocation_input(
         cov_map.insert(inst_row.clone(), row_map);
     }
 
-    let state = PortfolioState {
-        as_of: Utc::now(),
-        instruments: instruments.clone(),
-        current_weights: BTreeMap::new(),
-        expected_returns: exp_returns_map,
-        covariance: cov_map,
-    };
-
-    let mut constraints = Vec::new();
+    let mut weight_bounds = Vec::new();
     if let Some(bounds_arr) = args.get("weight_bounds").and_then(|v| v.as_array()) {
         for (idx, b) in bounds_arr.iter().enumerate() {
             let inst = if let Some(sym) = b.get("instrument").and_then(|v| v.as_str()) {
@@ -3082,7 +3117,7 @@ fn parse_allocation_input(
                 .and_then(parse_decimal)
                 .unwrap_or(Decimal::ZERO);
             let max = b.get("max").and_then(parse_decimal).unwrap_or(Decimal::ONE);
-            constraints.push(Constraint::WeightBounds {
+            weight_bounds.push(WeightBound {
                 instrument: inst,
                 min,
                 max,
@@ -3090,15 +3125,23 @@ fn parse_allocation_input(
         }
     }
 
+    let problem = AllocationProblem {
+        as_of: Utc::now(),
+        objective,
+        instruments: instruments.clone(),
+        current_weights: BTreeMap::new(),
+        expected_returns: exp_returns_map,
+        covariance: cov_map,
+        weight_bounds,
+    };
+
     Ok(AllocationInput {
         objective_str: objective_str.to_string(),
-        objective,
         risk_free_rate,
         instruments,
         expected_returns,
         covariance,
-        constraints,
-        state,
+        problem,
     })
 }
 

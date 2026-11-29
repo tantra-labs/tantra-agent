@@ -1,13 +1,20 @@
 //! Integration and Golden Conformance tests for tantra-agent-mcp.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::sync::Arc;
 
+use rust_decimal::Decimal;
 use serde_json::json;
+use tantra_agent_core::quant_ports::{
+    AllocationEnginePort, AllocationProblem, MultiPeriodConfig, MultiPeriodPlan, MultiPeriodStep,
+    OptionGreeks, OptionPricingParams, OptionPricingPort, QuantPortError,
+};
 use tantra_agent_mcp::frontier::ManifestGenerator;
 use tantra_agent_mcp::server::{McpServer, RpcMessage};
 use tantra_agent_mcp::tools::list_tool_definitions;
 use tantra_agent_mcp::transport::{create_router, run_stdio_transport};
+use tantra_core::InstrumentId;
 
 #[tokio::test]
 async fn test_mcp_initialize() {
@@ -964,229 +971,273 @@ async fn test_gateway_describe_tool_analytics() {
 // Plan 0007 Track 1 Phase 2: Portfolio Optimization & Allocation Tests
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
-async fn test_tool_portfolio_optimize_mean_variance() {
-    let server = McpServer::new();
+// Fake engine ports (real optimizer / Black-Scholes numerics are covered in
+// tantra-runtime where the real adapters are wired; see tantra-agent gap 0022).
+
+struct EqualWeightEngine;
+
+impl AllocationEnginePort for EqualWeightEngine {
+    fn optimize(
+        &self,
+        problem: &AllocationProblem,
+    ) -> Result<BTreeMap<InstrumentId, Decimal>, QuantPortError> {
+        let n = Decimal::from(problem.instruments.len());
+        Ok(problem
+            .instruments
+            .iter()
+            .map(|i| (i.clone(), Decimal::ONE / n))
+            .collect())
+    }
+
+    fn multi_period_optimize(
+        &self,
+        problem: &AllocationProblem,
+        config: &MultiPeriodConfig,
+    ) -> Result<MultiPeriodPlan, QuantPortError> {
+        let weights = self.optimize(problem)?;
+        let steps = (0..config.periods)
+            .map(|period| MultiPeriodStep {
+                period,
+                target_weights: weights.clone(),
+                turnover: Decimal::ZERO,
+                transaction_cost_incurred: Decimal::ZERO,
+            })
+            .collect();
+        Ok(MultiPeriodPlan {
+            steps,
+            total_transaction_cost: Decimal::ZERO,
+            total_turnover: Decimal::ZERO,
+        })
+    }
+}
+
+struct FixedGreeksPricer;
+
+impl OptionPricingPort for FixedGreeksPricer {
+    fn greeks(&self, _params: &OptionPricingParams) -> Result<OptionGreeks, QuantPortError> {
+        Ok(OptionGreeks {
+            price: Decimal::from(10),
+            delta: Decimal::new(5, 1),
+            gamma: Decimal::new(1, 2),
+            theta: Decimal::new(-365, 2),
+            vega: Decimal::from(25),
+            rho: Decimal::from(5),
+        })
+    }
+}
+
+/// Validation must run before the engine check: an engine-less server still answers
+/// `Invalid arguments`, never "not configured".
+fn assert_invalid_args(error: Option<tantra_agent_mcp::RpcError>) {
+    let err = error.expect("expected an RPC error");
+    assert!(
+        err.message.contains("Invalid arguments") && !err.message.contains("not configured"),
+        "expected a validation error, got: {}",
+        err.message
+    );
+}
+
+fn faked_server() -> McpServer {
+    McpServer::new()
+        .with_allocation_engine(Arc::new(EqualWeightEngine))
+        .with_option_pricing(Arc::new(FixedGreeksPricer))
+}
+
+async fn call_tool_rpc(
+    server: &McpServer,
+    id: i64,
+    name: &str,
+    arguments: serde_json::Value,
+) -> RpcMessage {
     let msg = RpcMessage::Request {
-        id: json!(301),
+        id: json!(id),
         method: "tools/call".to_string(),
-        params: json!({
-            "name": "tantra_portfolio_optimize",
-            "arguments": {
-                "symbols": ["ASSET_A", "ASSET_B"],
-                "expected_returns": [0.10, 0.12],
-                "covariance_matrix": [
-                    [1.0, 0.5],
-                    [0.5, 1.0]
-                ],
-                "objective": "mean_variance",
-                "risk_free_rate": 0.0
-            }
-        }),
+        params: json!({ "name": name, "arguments": arguments }),
     };
+    server.handle_message(&msg).await.expect("response")
+}
 
-    let resp = server.handle_message(&msg).await.expect("response");
-    if let RpcMessage::Response { result, error, .. } = resp {
-        assert!(error.is_none(), "unexpected error: {:?}", error);
-        let res = result.unwrap();
-        let structured = &res["structuredContent"];
-        assert_eq!(structured["schema"], "tantra/result/v1");
-        assert_eq!(structured["status"], "ok");
-        let data = &structured["data"];
-        assert_eq!(data["objective"], "mean_variance");
+fn dec(v: &serde_json::Value) -> f64 {
+    v.as_str()
+        .expect("decimal string")
+        .parse()
+        .expect("decimal")
+}
 
-        let weights = data["weights"].as_array().expect("weights array");
-        assert_eq!(weights.len(), 2);
-
-        let w_a = weights[0]["weight"]
-            .as_str()
-            .unwrap()
-            .parse::<f64>()
-            .unwrap();
-        let w_b = weights[1]["weight"]
-            .as_str()
-            .unwrap()
-            .parse::<f64>()
-            .unwrap();
-        assert!((w_a + w_b - 1.0).abs() < 1e-4);
-        assert!(w_a > 0.0 && w_b > 0.0);
-        // Asset B has higher expected return with identical variance, so w_b > w_a
-        assert!(w_b > w_a);
-
-        let exp_ret = data["expected_return"]
-            .as_str()
-            .unwrap()
-            .parse::<f64>()
-            .unwrap();
-        assert!(exp_ret > 0.10 && exp_ret < 0.12);
-
-        let vol = data["volatility"].as_str().unwrap().parse::<f64>().unwrap();
-        assert!(vol > 0.0);
-
-        let sharpe = data["sharpe_ratio"]
-            .as_str()
-            .unwrap()
-            .parse::<f64>()
-            .unwrap();
-        assert!(sharpe > 0.0);
-
-        let eff = data["effective_assets"]
-            .as_str()
-            .unwrap()
-            .parse::<f64>()
-            .unwrap();
-        assert!((1.0..=2.0).contains(&eff));
-
-        // Check DisplayBlocks
-        let blocks = structured["blocks"].as_array().expect("blocks");
-        assert!(blocks.iter().any(|b| b["type"] == "metric_grid"));
-        assert!(blocks.iter().any(|b| b["type"] == "table"));
-    } else {
+#[tokio::test]
+async fn test_tool_portfolio_optimize_with_fake_engine() {
+    let server = faked_server();
+    let resp = call_tool_rpc(
+        &server,
+        301,
+        "tantra_portfolio_optimize",
+        json!({
+            "symbols": ["ASSET_A", "ASSET_B"],
+            "expected_returns": [0.10, 0.12],
+            "covariance_matrix": [[1.0, 0.5], [0.5, 1.0]],
+            "objective": "mean_variance",
+            "risk_free_rate": 0.0
+        }),
+    )
+    .await;
+    let RpcMessage::Response { result, error, .. } = resp else {
         panic!("unexpected response type");
+    };
+    assert!(error.is_none(), "unexpected error: {:?}", error);
+    let structured = &result.unwrap()["structuredContent"];
+    assert_eq!(structured["schema"], "tantra/result/v1");
+    assert_eq!(structured["status"], "ok");
+    let data = &structured["data"];
+    assert_eq!(data["objective"], "mean_variance");
+    let weights = data["weights"].as_array().expect("weights array");
+    assert_eq!(weights.len(), 2);
+    let total: f64 = weights.iter().map(|w| dec(&w["weight"])).sum();
+    assert!((total - 1.0).abs() < 1e-9);
+    assert!((dec(&weights[0]["weight"]) - 0.5).abs() < 1e-9);
+    // w = (0.5, 0.5): return = 0.11, variance = 0.25 + 0.25 + 2 * 0.25 * 0.5 = 0.75
+    assert!((dec(&data["expected_return"]) - 0.11).abs() < 1e-9);
+    assert!((dec(&data["variance"]) - 0.75).abs() < 1e-9);
+    assert!((dec(&data["effective_assets"]) - 2.0).abs() < 1e-9);
+    let blocks = structured["blocks"].as_array().expect("blocks");
+    assert!(blocks.iter().any(|b| b["type"] == "metric_grid"));
+    assert!(blocks.iter().any(|b| b["type"] == "table"));
+}
+
+#[tokio::test]
+async fn test_tool_multi_period_optimize_with_fake_engine() {
+    let server = faked_server();
+    let resp = call_tool_rpc(
+        &server,
+        306,
+        "tantra_multi_period_optimize",
+        json!({
+            "symbols": ["A", "B"],
+            "covariance_matrix": [[0.04, 0.0], [0.0, 0.16]],
+            "objective": "risk_parity",
+            "periods": 3
+        }),
+    )
+    .await;
+    let RpcMessage::Response { result, error, .. } = resp else {
+        panic!("unexpected response type");
+    };
+    assert!(error.is_none(), "unexpected error: {:?}", error);
+    let structured = &result.unwrap()["structuredContent"];
+    assert_eq!(structured["status"], "ok");
+    let steps = structured["data"]["steps"].as_array().expect("steps");
+    assert_eq!(steps.len(), 3);
+    for step in steps {
+        assert_eq!(dec(&step["turnover"]), 0.0);
+        assert_eq!(step["target_weights"].as_array().unwrap().len(), 2);
     }
 }
 
 #[tokio::test]
-async fn test_tool_portfolio_optimize_risk_parity() {
+async fn test_tool_price_derivatives_with_fake_pricer() {
+    let server = faked_server();
+    let resp = call_tool_rpc(
+        &server,
+        401,
+        "tantra_price_derivatives",
+        json!({
+            "spot": 100.0,
+            "strike": 100.0,
+            "t_years": 1.0,
+            "risk_free_rate": 0.05,
+            "volatility": 0.20,
+            "option_type": "call"
+        }),
+    )
+    .await;
+    let RpcMessage::Response { result, error, .. } = resp else {
+        panic!("unexpected response type");
+    };
+    assert!(error.is_none(), "unexpected error: {:?}", error);
+    let structured = &result.unwrap()["structuredContent"];
+    assert_eq!(structured["status"], "ok");
+    let data = &structured["data"];
+    assert_eq!(data["option_type"], "call");
+    assert_eq!(data["moneyness"], "ATM");
+    assert_eq!(dec(&data["price"]), 10.0);
+    assert_eq!(dec(&data["delta"]), 0.5);
+    assert_eq!(dec(&data["gamma"]), 0.01);
+    assert_eq!(dec(&data["vega"]), 25.0);
+    assert_eq!(dec(&data["rho"]), 5.0);
+    assert!((dec(&data["theta_daily"]) - (-3.65 / 252.0)).abs() < 1e-9);
+    assert_eq!(dec(&data["intrinsic_value"]), 0.0);
+    assert_eq!(dec(&data["time_value"]), 10.0);
+    assert_eq!(structured["blocks"].as_array().expect("blocks").len(), 2);
+}
+
+#[tokio::test]
+async fn test_tool_price_derivatives_put_moneyness_with_fake_pricer() {
+    let server = faked_server();
+    let resp = call_tool_rpc(
+        &server,
+        402,
+        "tantra_price_derivatives",
+        json!({
+            "spot": 100.0,
+            "strike": 105.0,
+            "t_years": 0.5,
+            "risk_free_rate": 0.05,
+            "volatility": 0.20,
+            "option_type": "put",
+            "dividend_yield": 0.01
+        }),
+    )
+    .await;
+    let RpcMessage::Response { result, error, .. } = resp else {
+        panic!("unexpected response type");
+    };
+    assert!(error.is_none(), "unexpected error: {:?}", error);
+    let data = &result.unwrap()["structuredContent"]["data"];
+    assert_eq!(data["option_type"], "put");
+    assert_eq!(data["moneyness"], "ITM");
+    assert_eq!(dec(&data["intrinsic_value"]), 5.0);
+    assert_eq!(dec(&data["time_value"]), 5.0);
+}
+
+#[tokio::test]
+async fn test_quant_tools_without_engines_report_not_configured() {
     let server = McpServer::new();
-    let msg = RpcMessage::Request {
-        id: json!(302),
-        method: "tools/call".to_string(),
-        params: json!({
-            "name": "tantra_portfolio_optimize",
-            "arguments": {
-                "symbols": ["LOW_VOL", "HIGH_VOL"],
-                "covariance_matrix": [
-                    [0.04, 0.0],
-                    [0.0, 0.16]
-                ],
+    let cases = [
+        (
+            "tantra_portfolio_optimize",
+            json!({
+                "symbols": ["A", "B"],
+                "covariance_matrix": [[0.04, 0.0], [0.0, 0.16]],
                 "objective": "risk_parity"
-            }
-        }),
-    };
-
-    let resp = server.handle_message(&msg).await.expect("response");
-    if let RpcMessage::Response { result, error, .. } = resp {
-        assert!(error.is_none(), "unexpected error: {:?}", error);
-        let res = result.unwrap();
-        let structured = &res["structuredContent"];
-        assert_eq!(structured["status"], "ok");
-        let data = &structured["data"];
-        assert_eq!(data["objective"], "risk_parity");
-
-        let weights = data["weights"].as_array().expect("weights array");
-        assert_eq!(weights.len(), 2);
-
-        let w_low = weights[0]["weight"]
-            .as_str()
-            .unwrap()
-            .parse::<f64>()
-            .unwrap();
-        let w_high = weights[1]["weight"]
-            .as_str()
-            .unwrap()
-            .parse::<f64>()
-            .unwrap();
-        assert!((w_low + w_high - 1.0).abs() < 1e-4);
-        // Inverse volatility on diag(0.04, 0.16) -> vol 0.2 vs 0.4 -> 2/3 vs 1/3
-        assert!((w_low - 2.0 / 3.0).abs() < 0.02);
-        assert!((w_high - 1.0 / 3.0).abs() < 0.02);
-
-        let vol = data["volatility"].as_str().unwrap().parse::<f64>().unwrap();
-        assert!(vol > 0.0);
-    } else {
-        panic!("unexpected response type");
-    }
-}
-
-#[tokio::test]
-async fn test_tool_portfolio_optimize_weight_bounds() {
-    let server = McpServer::new();
-    let msg = RpcMessage::Request {
-        id: json!(303),
-        method: "tools/call".to_string(),
-        params: json!({
-            "name": "tantra_portfolio_optimize",
-            "arguments": {
-                "symbols": ["ASSET_A", "ASSET_B"],
-                "covariance_matrix": [
-                    [0.04, 0.0],
-                    [0.0, 0.16]
-                ],
+            }),
+        ),
+        (
+            "tantra_multi_period_optimize",
+            json!({
+                "symbols": ["A", "B"],
+                "covariance_matrix": [[0.04, 0.0], [0.0, 0.16]],
                 "objective": "risk_parity",
-                "weight_bounds": [
-                    { "instrument": "ASSET_A", "min": 0.0, "max": 0.50 }
-                ]
-            }
-        }),
-    };
-
-    let resp = server.handle_message(&msg).await.expect("response");
-    if let RpcMessage::Response { result, error, .. } = resp {
-        assert!(error.is_none(), "unexpected error: {:?}", error);
-        let res = result.unwrap();
-        let data = &res["structuredContent"]["data"];
-        let weights = data["weights"].as_array().expect("weights array");
-        let w_a = weights[0]["weight"]
-            .as_str()
-            .unwrap()
-            .parse::<f64>()
-            .unwrap();
-        // Asset A unconstrained would be ~0.667, but clamped to <= 0.50
-        assert!(w_a <= 0.50001);
-        let w_b = weights[1]["weight"]
-            .as_str()
-            .unwrap()
-            .parse::<f64>()
-            .unwrap();
-        assert!((w_a + w_b - 1.0).abs() < 1e-4);
-    } else {
-        panic!("unexpected response type");
-    }
-}
-
-#[tokio::test]
-async fn test_tool_portfolio_optimize_hrp() {
-    let server = McpServer::new();
-    let msg = RpcMessage::Request {
-        id: json!(304),
-        method: "tools/call".to_string(),
-        params: json!({
-            "name": "tantra_portfolio_optimize",
-            "arguments": {
-                "symbols": ["ASSET_A", "ASSET_B"],
-                "covariance_matrix": [
-                    [0.04, 0.0],
-                    [0.0, 0.16]
-                ],
-                "objective": "hrp"
-            }
-        }),
-    };
-
-    let resp = server.handle_message(&msg).await.expect("response");
-    if let RpcMessage::Response { result, error, .. } = resp {
-        assert!(error.is_none(), "unexpected error: {:?}", error);
-        let res = result.unwrap();
-        let structured = &res["structuredContent"];
-        assert_eq!(structured["schema"], "tantra/result/v1");
-        assert_eq!(structured["status"], "ok");
-        let data = &structured["data"];
-        assert_eq!(data["objective"], "hrp");
-        let weights = data["weights"].as_array().expect("weights array");
-        assert_eq!(weights.len(), 2);
-        let mut total = 0.0f64;
-        for w in weights {
-            let value: f64 = w["weight"].as_str().unwrap().parse().unwrap();
-            assert!(value > 0.0, "HRP weights must be positive");
-            total += value;
-        }
-        assert!(
-            (total - 1.0).abs() < 1e-4,
-            "weights must sum to 1, got {total}"
-        );
-    } else {
-        panic!("unexpected response type");
+                "periods": 2
+            }),
+        ),
+        (
+            "tantra_price_derivatives",
+            json!({
+                "spot": 100.0,
+                "strike": 100.0,
+                "t_years": 1.0,
+                "risk_free_rate": 0.05,
+                "volatility": 0.20,
+                "option_type": "call"
+            }),
+        ),
+    ];
+    for (i, (name, args)) in cases.into_iter().enumerate() {
+        let resp = call_tool_rpc(&server, 500 + i as i64, name, args).await;
+        let RpcMessage::Response { error, .. } = resp else {
+            panic!("unexpected response type");
+        };
+        let text = format!("{:?}", error.expect("expected error"));
+        assert!(text.contains("not configured"), "{name}: {text}");
     }
 }
 
@@ -1207,7 +1258,7 @@ async fn test_tool_portfolio_optimize_validation_errors() {
     };
     let resp1 = server.handle_message(&msg1).await.expect("response");
     if let RpcMessage::Response { error, .. } = resp1 {
-        assert!(error.is_some());
+        assert_invalid_args(error);
     } else {
         panic!("expected error");
     }
@@ -1226,7 +1277,7 @@ async fn test_tool_portfolio_optimize_validation_errors() {
     };
     let resp2 = server.handle_message(&msg2).await.expect("response");
     if let RpcMessage::Response { error, .. } = resp2 {
-        assert!(error.is_some());
+        assert_invalid_args(error);
     } else {
         panic!("expected error");
     }
@@ -1246,7 +1297,7 @@ async fn test_tool_portfolio_optimize_validation_errors() {
     };
     let resp3 = server.handle_message(&msg3).await.expect("response");
     if let RpcMessage::Response { error, .. } = resp3 {
-        assert!(error.is_some());
+        assert_invalid_args(error);
     } else {
         panic!("expected error");
     }
@@ -1316,102 +1367,6 @@ async fn test_gateway_describe_tool_allocation() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn test_tool_price_derivatives_call() {
-    let server = McpServer::new();
-    let msg = RpcMessage::Request {
-        id: json!(401),
-        method: "tools/call".to_string(),
-        params: json!({
-            "name": "tantra_price_derivatives",
-            "arguments": {
-                "spot": 100.0,
-                "strike": 100.0,
-                "t_years": 1.0,
-                "risk_free_rate": 0.05,
-                "volatility": 0.20,
-                "option_type": "call"
-            }
-        }),
-    };
-
-    let resp = server.handle_message(&msg).await.expect("response");
-    if let RpcMessage::Response { result, error, .. } = resp {
-        assert!(error.is_none(), "unexpected error: {:?}", error);
-        let res = result.unwrap();
-        let structured = &res["structuredContent"];
-        assert_eq!(structured["schema"], "tantra/result/v1");
-        assert_eq!(structured["status"], "ok");
-
-        let data = &structured["data"];
-        assert_eq!(data["option_type"], "call");
-        assert_eq!(data["moneyness"], "ATM");
-
-        let price: f64 = data["price"].as_str().unwrap().parse().unwrap();
-        let delta: f64 = data["delta"].as_str().unwrap().parse().unwrap();
-        let gamma: f64 = data["gamma"].as_str().unwrap().parse().unwrap();
-        let vega: f64 = data["vega"].as_str().unwrap().parse().unwrap();
-        let theta: f64 = data["theta"].as_str().unwrap().parse().unwrap();
-        let rho: f64 = data["rho"].as_str().unwrap().parse().unwrap();
-
-        // Standard Black-Scholes call (S=100, K=100, T=1, r=0.05, vol=0.20): price ≈ 10.45, delta ≈ 0.637
-        assert!(price > 10.0 && price < 11.0, "price was {}", price);
-        assert!(delta > 0.60 && delta < 0.68, "delta was {}", delta);
-        assert!(gamma > 0.0, "gamma must be positive");
-        assert!(vega > 0.0, "vega must be positive");
-        assert!(theta < 0.0, "theta must be negative");
-        assert!(rho > 0.0, "call rho must be positive");
-
-        let blocks = structured["blocks"].as_array().expect("blocks array");
-        assert_eq!(blocks.len(), 2);
-    } else {
-        panic!("unexpected response type");
-    }
-}
-
-#[tokio::test]
-async fn test_tool_price_derivatives_put() {
-    let server = McpServer::new();
-    let msg = RpcMessage::Request {
-        id: json!(402),
-        method: "tools/call".to_string(),
-        params: json!({
-            "name": "tantra_price_derivatives",
-            "arguments": {
-                "spot": 100.0,
-                "strike": 105.0,
-                "t_years": 0.5,
-                "risk_free_rate": 0.05,
-                "volatility": 0.20,
-                "option_type": "put",
-                "dividend_yield": 0.01
-            }
-        }),
-    };
-
-    let resp = server.handle_message(&msg).await.expect("response");
-    if let RpcMessage::Response { result, error, .. } = resp {
-        assert!(error.is_none(), "unexpected error: {:?}", error);
-        let res = result.unwrap();
-        let structured = &res["structuredContent"];
-        assert_eq!(structured["status"], "ok");
-
-        let data = &structured["data"];
-        assert_eq!(data["option_type"], "put");
-        assert_eq!(data["moneyness"], "ITM");
-
-        let price: f64 = data["price"].as_str().unwrap().parse().unwrap();
-        let delta: f64 = data["delta"].as_str().unwrap().parse().unwrap();
-        let intrinsic: f64 = data["intrinsic_value"].as_str().unwrap().parse().unwrap();
-
-        assert_eq!(intrinsic, 5.0);
-        assert!(price >= 5.0, "ITM put price must exceed intrinsic value");
-        assert!(delta < 0.0 && delta > -1.0, "put delta must be in (-1, 0)");
-    } else {
-        panic!("unexpected response type");
-    }
-}
-
-#[tokio::test]
 async fn test_tool_price_derivatives_validation_errors() {
     let server = McpServer::new();
 
@@ -1436,7 +1391,9 @@ async fn test_tool_price_derivatives_validation_errors() {
         .await
         .expect("response");
     if let RpcMessage::Response { error, .. } = resp {
-        assert!(error.is_some(), "expected error for negative spot");
+        assert_invalid_args(error);
+    } else {
+        panic!("expected error");
     }
 
     // 2. Invalid option type
@@ -1460,7 +1417,9 @@ async fn test_tool_price_derivatives_validation_errors() {
         .await
         .expect("response");
     if let RpcMessage::Response { error, .. } = resp2 {
-        assert!(error.is_some(), "expected error for invalid option_type");
+        assert_invalid_args(error);
+    } else {
+        panic!("expected error");
     }
 }
 

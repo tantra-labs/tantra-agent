@@ -18,8 +18,6 @@ axum.workspace = true
 tracing.workspace = true
 tantra-core.workspace = true
 tantra-risk.workspace = true
-tantra-ledger-allocation.workspace = true
-tantra-market-pricing.workspace = true
 tantra-agent-core = { path = "../tantra-agent-core" }
 tantra-agent-replay = { path = "../tantra-agent-replay" }
 tantra-agent-analytics = { path = "../tantra-agent-analytics" }

@@ -1,9 +1,56 @@
 //! Tests for the Track 4 advanced engines MCP tools: regimes, change-point,
 //! copula tail risk, permutation tests, and multi-period optimization.
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use rust_decimal::Decimal;
 use serde_json::json;
+use tantra_agent_core::quant_ports::{
+    AllocationEnginePort, AllocationProblem, MultiPeriodConfig, MultiPeriodPlan, MultiPeriodStep,
+    QuantPortError,
+};
 use tantra_agent_mcp::server::McpServer;
 use tantra_agent_mcp::{AllocationToolService, McpError, RegimeToolService};
+use tantra_core::InstrumentId;
+
+/// Deterministic fake: equal weights, zero turnover (real engine covered in tantra-runtime).
+struct EqualWeightEngine;
+
+impl AllocationEnginePort for EqualWeightEngine {
+    fn optimize(
+        &self,
+        problem: &AllocationProblem,
+    ) -> Result<BTreeMap<InstrumentId, Decimal>, QuantPortError> {
+        let n = Decimal::from(problem.instruments.len());
+        Ok(problem
+            .instruments
+            .iter()
+            .map(|i| (i.clone(), Decimal::ONE / n))
+            .collect())
+    }
+
+    fn multi_period_optimize(
+        &self,
+        problem: &AllocationProblem,
+        config: &MultiPeriodConfig,
+    ) -> Result<MultiPeriodPlan, QuantPortError> {
+        let weights = self.optimize(problem)?;
+        let steps = (0..config.periods)
+            .map(|period| MultiPeriodStep {
+                period,
+                target_weights: weights.clone(),
+                turnover: Decimal::ZERO,
+                transaction_cost_incurred: Decimal::ZERO,
+            })
+            .collect();
+        Ok(MultiPeriodPlan {
+            steps,
+            total_transaction_cost: Decimal::ZERO,
+            total_turnover: Decimal::ZERO,
+        })
+    }
+}
 
 /// 50 positive-mean then 50 negative-mean returns.
 fn two_block_returns() -> Vec<f64> {
@@ -96,7 +143,7 @@ fn permutation_envelope() {
 
 #[test]
 fn multi_period_optimize_envelope() {
-    let value = AllocationToolService::new()
+    let value = AllocationToolService::with_engine(Arc::new(EqualWeightEngine))
         .multi_period_optimize(&json!({
             "covariance_matrix": [[0.04, 0.01], [0.01, 0.16]],
             "expected_returns": [0.08, 0.06],

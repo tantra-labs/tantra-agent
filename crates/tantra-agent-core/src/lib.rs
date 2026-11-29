@@ -26,6 +26,7 @@ pub mod library;
 pub mod memory;
 pub mod ports;
 pub mod prompt;
+pub mod quant_ports;
 pub mod ref_store;
 pub mod result;
 pub mod run_jobs;
@@ -52,6 +53,11 @@ pub use ports::{
 pub use prompt::{
     DefaultPromptBuilder, Placement, PromptAssembly, PromptBuilder, PromptHash, PromptSection,
     PromptTemplate, compute_prompt_hash, default_assemble, hash_prompt_hex, sha256_hex,
+};
+pub use quant_ports::{
+    AllocationEnginePort, AllocationObjectiveSpec, AllocationProblem, MultiPeriodConfig,
+    MultiPeriodPlan, MultiPeriodStep, OptionGreeks, OptionPricingParams, OptionPricingPort,
+    QuantPortError, WeightBound,
 };
 pub use ref_store::{
     DataReferenceStore, MAX_CHART_SERIES_POINTS, RefEntry, RefReader, extract_chart_series,
