@@ -1,8 +1,11 @@
 //! Deterministic quantitative financial calculation tool (`research_calc`) (§4.3, §6.5).
 
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use rust_decimal::Decimal;
-use rust_decimal::prelude::*;
+use rust_decimal::MathematicalOps;
+use rust_decimal::prelude::ToPrimitive;
 use rust_decimal_macros::dec;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -10,6 +13,13 @@ use serde_json::Value;
 use tantra_agent_chat::permission::{ToolRisk, ToolTraits};
 use tantra_agent_chat::tool::{ChatTool, PlanContext, ToolContext, ToolPlan};
 use tantra_agent_core::{ToolError, ToolOutput, ToolSpec};
+use tantra_core::ports::{FeeEstimateRequest, FeeProduct, FeeSchedulePort};
+use tantra_core::sizing::{
+    PositionSizingRequest, RiskBudget, SizingMethod, calculate_position_size,
+};
+use tantra_core::{
+    Exchange, InstrumentId, InstrumentKind, Money, OrderSide, PositionSide, Price, Quantity,
+};
 
 /// Supported calculation operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -75,6 +85,9 @@ pub struct PositionSizingArgs {
     pub stop_loss: Decimal,
     /// Minimum lot size (default 1).
     pub lot_size: Option<u64>,
+    /// Optional symbol label (default `UNSPECIFIED`, NSE).
+    #[serde(default)]
+    pub symbol: Option<String>,
 }
 
 /// Inputs for statutory transaction costs in Indian equities.
@@ -87,8 +100,9 @@ pub struct StatutoryCostsArgs {
     pub side: TradeSide,
     /// Total trade notional value in INR.
     pub notional: Decimal,
-    /// Broker commission in INR (if omitted, uses standard flat/capped model).
-    pub brokerage: Option<Decimal>,
+    /// Optional symbol label (default `UNSPECIFIED`).
+    #[serde(default)]
+    pub symbol: Option<String>,
 }
 
 /// Inputs for basic return metrics.
@@ -124,18 +138,51 @@ pub struct ResearchCalcInput {
 /// Pure quantitative research calculator tool (`research_calc`) (§6.5).
 pub struct ResearchCalcTool {
     spec: ToolSpec,
+    fee_schedule: Option<Arc<dyn FeeSchedulePort>>,
+}
+
+fn invalid(message: impl Into<String>) -> ToolError {
+    ToolError::InvalidArguments {
+        tool: "research_calc".to_string(),
+        message: message.into(),
+    }
+}
+
+fn exec_err(message: impl Into<String>) -> ToolError {
+    ToolError::Execution("research_calc".to_string(), message.into())
+}
+
+/// `ratio^(1/years) - 1` in percent, exact decimal arithmetic.
+fn annualized_percent(ratio: Decimal, years: Decimal) -> Result<Decimal, ToolError> {
+    let exp = Decimal::ONE
+        .checked_div(years)
+        .ok_or_else(|| exec_err("overflow in exponent computation"))?;
+    let grown = ratio
+        .checked_powd(exp)
+        .ok_or_else(|| exec_err("overflow in growth computation"))?;
+    Ok(((grown - Decimal::ONE) * dec!(100)).round_dp(4))
 }
 
 impl ResearchCalcTool {
-    /// Construct a new calculator tool.
+    /// Construct a new calculator tool without a fee schedule (statutory costs fail closed).
     pub fn new() -> Self {
         let schema = schemars::schema_for!(ResearchCalcInput);
         let spec = ToolSpec::new(
             "research_calc",
-            "Deterministic financial calculations using exact Decimal arithmetic: CAGR, position sizing based on risk, Indian statutory costs (STT, exchange, SEBI, GST), and return metrics.",
+            "Deterministic financial calculations using exact Decimal arithmetic: CAGR, risk-based position sizing (risk_percent is a percentage, 1.0 = 1%), statutory costs from the injected fee schedule, and return metrics.",
             serde_json::to_value(schema).unwrap_or_default(),
         );
-        Self { spec }
+        Self {
+            spec,
+            fee_schedule: None,
+        }
+    }
+
+    /// Construct a calculator backed by an injected fee schedule.
+    pub fn with_fee_schedule(fees: Arc<dyn FeeSchedulePort>) -> Self {
+        let mut tool = Self::new();
+        tool.fee_schedule = Some(fees);
+        tool
     }
 }
 
@@ -160,57 +207,40 @@ impl ChatTool for ResearchCalcTool {
     }
 
     async fn execute(&self, input: Value, _ctx: ToolContext) -> Result<ToolOutput, ToolError> {
-        let args: ResearchCalcInput =
-            serde_json::from_value(input).map_err(|e| ToolError::InvalidArguments {
-                tool: "research_calc".to_string(),
-                message: format!("schema validation failure: {e}"),
-            })?;
+        let args: ResearchCalcInput = serde_json::from_value(input)
+            .map_err(|e| invalid(format!("schema validation failure: {e}")))?;
 
         match args.operation {
             CalcOperation::Cagr => {
-                let cagr_args = args.cagr.ok_or_else(|| ToolError::InvalidArguments {
-                    tool: "research_calc".to_string(),
-                    message: "missing required `cagr` parameters".to_string(),
-                })?;
-
-                if cagr_args.start_value <= Decimal::ZERO {
-                    return Err(ToolError::InvalidArguments {
-                        tool: "research_calc".to_string(),
-                        message: "`start_value` must be greater than zero".to_string(),
-                    });
+                let c = args
+                    .cagr
+                    .ok_or_else(|| invalid("missing required `cagr` parameters"))?;
+                if c.start_value <= Decimal::ZERO {
+                    return Err(invalid("`start_value` must be greater than zero"));
                 }
-                if cagr_args.years <= Decimal::ZERO {
-                    return Err(ToolError::InvalidArguments {
-                        tool: "research_calc".to_string(),
-                        message: "`years` must be greater than zero".to_string(),
-                    });
+                if c.end_value <= Decimal::ZERO {
+                    return Err(invalid("`end_value` must be greater than zero"));
                 }
-
-                let ratio = (cagr_args.end_value / cagr_args.start_value)
-                    .to_f64()
-                    .ok_or_else(|| {
-                        ToolError::Execution(
-                            "research_calc".to_string(),
-                            "overflow in ratio computation".to_string(),
-                        )
-                    })?;
-                let yrs = cagr_args.years.to_f64().unwrap_or(1.0);
-                let cagr_f64 = ratio.powf(1.0 / yrs) - 1.0;
-                let cagr_pct = Decimal::from_f64_retain(cagr_f64 * 100.0).unwrap_or(Decimal::ZERO);
-                let total_return = ((cagr_args.end_value - cagr_args.start_value)
-                    / cagr_args.start_value)
-                    * dec!(100);
+                if c.years <= Decimal::ZERO {
+                    return Err(invalid("`years` must be greater than zero"));
+                }
+                let ratio = c
+                    .end_value
+                    .checked_div(c.start_value)
+                    .ok_or_else(|| exec_err("overflow in ratio computation"))?;
+                let cagr_pct = annualized_percent(ratio, c.years)?;
+                let total_return = ((c.end_value - c.start_value) / c.start_value) * dec!(100);
 
                 Ok(ToolOutput::ok(
                     "research_calc",
                     serde_json::json!({
                         "operation": "cagr",
-                        "start_value": cagr_args.start_value,
-                        "end_value": cagr_args.end_value,
-                        "years": cagr_args.years,
-                        "cagr_percent": cagr_pct.round_dp(4),
+                        "start_value": c.start_value,
+                        "end_value": c.end_value,
+                        "years": c.years,
+                        "cagr_percent": cagr_pct,
                         "total_return_percent": total_return.round_dp(4),
-                        "absolute_gain": cagr_args.end_value - cagr_args.start_value
+                        "absolute_gain": c.end_value - c.start_value
                     }),
                 ))
             }
@@ -218,46 +248,63 @@ impl ChatTool for ResearchCalcTool {
             CalcOperation::PositionSizing => {
                 let ps = args
                     .position_sizing
-                    .ok_or_else(|| ToolError::InvalidArguments {
-                        tool: "research_calc".to_string(),
-                        message: "missing required `position_sizing` parameters".to_string(),
-                    })?;
-
+                    .ok_or_else(|| invalid("missing required `position_sizing` parameters"))?;
                 if ps.capital <= Decimal::ZERO {
-                    return Err(ToolError::InvalidArguments {
-                        tool: "research_calc".to_string(),
-                        message: "`capital` must be positive".to_string(),
-                    });
+                    return Err(invalid("`capital` must be positive"));
+                }
+                if ps.risk_percent <= Decimal::ZERO || ps.risk_percent > dec!(100) {
+                    return Err(invalid(
+                        "`risk_percent` is a percentage and must be in (0, 100]",
+                    ));
                 }
                 if ps.entry_price <= Decimal::ZERO || ps.stop_loss <= Decimal::ZERO {
-                    return Err(ToolError::InvalidArguments {
-                        tool: "research_calc".to_string(),
-                        message: "`entry_price` and `stop_loss` must be positive".to_string(),
-                    });
+                    return Err(invalid("`entry_price` and `stop_loss` must be positive"));
                 }
-
+                if ps.entry_price == ps.stop_loss {
+                    return Err(invalid("`entry_price` cannot equal `stop_loss`"));
+                }
+                let lot = ps.lot_size.unwrap_or(1);
+                if lot == 0 {
+                    return Err(invalid("`lot_size` must be at least 1"));
+                }
                 let per_share_risk = (ps.entry_price - ps.stop_loss).abs();
-                if per_share_risk == Decimal::ZERO {
-                    return Err(ToolError::InvalidArguments {
-                        tool: "research_calc".to_string(),
-                        message: "`entry_price` cannot equal `stop_loss`".to_string(),
-                    });
-                }
+                let side = if ps.stop_loss < ps.entry_price {
+                    PositionSide::Long
+                } else {
+                    PositionSide::Short
+                };
+                let fraction = ps.risk_percent / dec!(100);
 
-                let risk_fraction =
-                    if ps.risk_percent <= dec!(0.1) && ps.risk_percent > Decimal::ZERO {
-                        ps.risk_percent
-                    } else {
-                        ps.risk_percent / dec!(100.0)
-                    };
+                let instrument = InstrumentId::try_new(
+                    Exchange::Nse,
+                    ps.symbol.as_deref().unwrap_or("UNSPECIFIED"),
+                )
+                .map_err(|e| invalid(e.to_string()))?;
+                let entry = Price::try_new(ps.entry_price).map_err(|e| invalid(e.to_string()))?;
+                let stop = Price::try_new(ps.stop_loss).map_err(|e| invalid(e.to_string()))?;
+                let equity = Money::inr(ps.capital);
+                let mut budget = RiskBudget::new(equity, fraction, Quantity::from_u64(lot));
+                budget.max_position_notional = Some(Money::inr(ps.capital));
+                let mut request = PositionSizingRequest::new(
+                    instrument,
+                    side,
+                    entry,
+                    equity,
+                    budget,
+                    SizingMethod::FixedFractional { risk_pct: fraction },
+                );
+                request.stop_loss = Some(stop);
+                let result =
+                    calculate_position_size(&request).map_err(|e| exec_err(e.to_string()))?;
 
-                let risk_capital = ps.capital * risk_fraction;
-                let raw_shares = (risk_capital / per_share_risk).floor();
-                let lot_size = Decimal::from(ps.lot_size.unwrap_or(1));
-                let shares = (raw_shares / lot_size).floor() * lot_size;
-                let position_value = shares * ps.entry_price;
-                let actual_risk = shares * per_share_risk;
-                let actual_risk_pct = (actual_risk / ps.capital) * dec!(100.0);
+                let quantity = result
+                    .quantity
+                    .value()
+                    .to_u64()
+                    .ok_or_else(|| exec_err("sized quantity is not a whole share count"))?;
+                let risk_capital = ps.capital * fraction;
+                let actual_risk = result.risk_at_stake.amount();
+                let actual_risk_pct = (actual_risk / ps.capital) * dec!(100);
 
                 Ok(ToolOutput::ok(
                     "research_calc",
@@ -268,10 +315,12 @@ impl ChatTool for ResearchCalcTool {
                         "entry_price": ps.entry_price,
                         "stop_loss": ps.stop_loss,
                         "per_share_risk": per_share_risk,
-                        "quantity": shares.to_u64().unwrap_or(0),
-                        "position_value": position_value.round_dp(2),
+                        "quantity": quantity,
+                        "position_value": result.allocated_notional.amount().round_dp(2),
                         "actual_risk_amount": actual_risk.round_dp(2),
                         "actual_risk_percent": actual_risk_pct.round_dp(4),
+                        "capped_by_limit": result.capped_by_limit,
+                        "reason": result.reason,
                     }),
                 ))
             }
@@ -279,83 +328,65 @@ impl ChatTool for ResearchCalcTool {
             CalcOperation::StatutoryCosts => {
                 let sc = args
                     .statutory_costs
-                    .ok_or_else(|| ToolError::InvalidArguments {
-                        tool: "research_calc".to_string(),
-                        message: "missing required `statutory_costs` parameters".to_string(),
-                    })?;
-
+                    .ok_or_else(|| invalid("missing required `statutory_costs` parameters"))?;
                 if sc.notional <= Decimal::ZERO {
-                    return Err(ToolError::InvalidArguments {
-                        tool: "research_calc".to_string(),
-                        message: "`notional` must be positive".to_string(),
-                    });
+                    return Err(invalid("`notional` must be positive"));
                 }
+                // fee schedule injected by the tantra-runtime composition root (tantra-agent gap 0022)
+                let fees = self.fee_schedule.as_ref().ok_or_else(|| {
+                    exec_err(
+                        tantra_core::ports::PortError::Unavailable {
+                            capability: "fee_schedule",
+                            gap_ref: "tantra-agent/docs/gaps/0022",
+                        }
+                        .to_string(),
+                    )
+                })?;
 
-                let notional = sc.notional;
-                let (stt, stamp_duty, exchange, sebi, ipft, brokerage_default) = match sc.segment {
+                let (kind, product, exchange) = match sc.segment {
                     MarketSegment::Delivery => {
-                        let stt = notional * dec!(0.001); // 0.1% both sides
-                        let stamp = match sc.side {
-                            TradeSide::Buy => notional * dec!(0.00015), // 0.015%
-                            TradeSide::Sell => Decimal::ZERO,
-                        };
-                        let exchange = notional * dec!(0.0000297);
-                        let sebi = notional * dec!(0.000001);
-                        let ipft = notional * dec!(0.000001);
-                        let brokerage = Decimal::ZERO;
-                        (stt, stamp, exchange, sebi, ipft, brokerage)
+                        (InstrumentKind::Equity, FeeProduct::Delivery, Exchange::Nse)
                     }
                     MarketSegment::Intraday => {
-                        let stt = match sc.side {
-                            TradeSide::Sell => notional * dec!(0.00025), // 0.025% sell only
-                            TradeSide::Buy => Decimal::ZERO,
-                        };
-                        let stamp = match sc.side {
-                            TradeSide::Buy => notional * dec!(0.00003), // 0.003% buy only
-                            TradeSide::Sell => Decimal::ZERO,
-                        };
-                        let exchange = notional * dec!(0.0000297);
-                        let sebi = notional * dec!(0.000001);
-                        let ipft = notional * dec!(0.000001);
-                        let brokerage = (notional * dec!(0.0003)).min(dec!(20.0));
-                        (stt, stamp, exchange, sebi, ipft, brokerage)
+                        (InstrumentKind::Equity, FeeProduct::Intraday, Exchange::Nse)
                     }
-                    MarketSegment::Futures => {
-                        let stt = match sc.side {
-                            TradeSide::Sell => notional * dec!(0.0002), // 0.02% sell side
-                            TradeSide::Buy => Decimal::ZERO,
-                        };
-                        let stamp = match sc.side {
-                            TradeSide::Buy => notional * dec!(0.00002), // 0.002%
-                            TradeSide::Sell => Decimal::ZERO,
-                        };
-                        let exchange = notional * dec!(0.0000173);
-                        let sebi = notional * dec!(0.000001);
-                        let ipft = Decimal::ZERO;
-                        let brokerage = dec!(20.0);
-                        (stt, stamp, exchange, sebi, ipft, brokerage)
-                    }
-                    MarketSegment::Options => {
-                        let stt = match sc.side {
-                            TradeSide::Sell => notional * dec!(0.001), // 0.1% on premium
-                            TradeSide::Buy => Decimal::ZERO,
-                        };
-                        let stamp = match sc.side {
-                            TradeSide::Buy => notional * dec!(0.00003),
-                            TradeSide::Sell => Decimal::ZERO,
-                        };
-                        let exchange = notional * dec!(0.0003503);
-                        let sebi = notional * dec!(0.000001);
-                        let ipft = Decimal::ZERO;
-                        let brokerage = dec!(20.0);
-                        (stt, stamp, exchange, sebi, ipft, brokerage)
-                    }
+                    MarketSegment::Futures => (
+                        InstrumentKind::Future,
+                        FeeProduct::Carryforward,
+                        Exchange::Nfo,
+                    ),
+                    MarketSegment::Options => (
+                        InstrumentKind::Option,
+                        FeeProduct::Carryforward,
+                        Exchange::Nfo,
+                    ),
                 };
+                let instrument =
+                    InstrumentId::try_new(exchange, sc.symbol.as_deref().unwrap_or("UNSPECIFIED"))
+                        .map_err(|e| invalid(e.to_string()))?;
+                let request = FeeEstimateRequest {
+                    instrument,
+                    instrument_kind: kind,
+                    side: match sc.side {
+                        TradeSide::Buy => OrderSide::Buy,
+                        TradeSide::Sell => OrderSide::Sell,
+                    },
+                    // One notional-priced leg: the schedule's turnover is price × quantity.
+                    price: Price::try_new(sc.notional).map_err(|e| invalid(e.to_string()))?,
+                    quantity: Quantity::from_u64(1),
+                    product,
+                };
+                let b = fees
+                    .estimate_order_fees(&request)
+                    .map_err(|e| exec_err(e.to_string()))?;
 
-                let brokerage = sc.brokerage.unwrap_or(brokerage_default);
-                let gst = (brokerage + exchange + sebi + ipft) * dec!(0.18);
-                let total_charges = stt + stamp_duty + exchange + sebi + ipft + brokerage + gst;
-                let cost_bps = (total_charges / notional) * dec!(10000.0);
+                let total = b.brokerage.amount()
+                    + b.stt.amount()
+                    + b.exchange_charges.amount()
+                    + b.gst.amount()
+                    + b.stamp_duty.amount()
+                    + b.sebi_charges.amount();
+                let cost_bps = (total / sc.notional) * dec!(10000);
 
                 Ok(ToolOutput::ok(
                     "research_calc",
@@ -363,17 +394,17 @@ impl ChatTool for ResearchCalcTool {
                         "operation": "statutory_costs",
                         "segment": sc.segment,
                         "side": sc.side,
-                        "notional": notional,
+                        "notional": sc.notional,
+                        "fee_schedule_id": fees.schedule_id(),
                         "charges": {
-                            "stt": stt.round_dp(2),
-                            "stamp_duty": stamp_duty.round_dp(2),
-                            "exchange_charges": exchange.round_dp(2),
-                            "sebi_turnover": sebi.round_dp(2),
-                            "ipft": ipft.round_dp(2),
-                            "brokerage": brokerage.round_dp(2),
-                            "gst_18pct": gst.round_dp(2),
+                            "stt": b.stt.amount().round_dp(2),
+                            "stamp_duty": b.stamp_duty.amount().round_dp(2),
+                            "exchange_charges": b.exchange_charges.amount().round_dp(2),
+                            "sebi_turnover": b.sebi_charges.amount().round_dp(2),
+                            "brokerage": b.brokerage.amount().round_dp(2),
+                            "gst": b.gst.amount().round_dp(2),
                         },
-                        "total_cost": total_charges.round_dp(2),
+                        "total_cost": total.round_dp(2),
                         "cost_basis_points": cost_bps.round_dp(2),
                     }),
                 ))
@@ -382,16 +413,9 @@ impl ChatTool for ResearchCalcTool {
             CalcOperation::ReturnMetrics => {
                 let rm = args
                     .return_metrics
-                    .ok_or_else(|| ToolError::InvalidArguments {
-                        tool: "research_calc".to_string(),
-                        message: "missing required `return_metrics` parameters".to_string(),
-                    })?;
-
+                    .ok_or_else(|| invalid("missing required `return_metrics` parameters"))?;
                 if rm.cost_basis <= Decimal::ZERO {
-                    return Err(ToolError::InvalidArguments {
-                        tool: "research_calc".to_string(),
-                        message: "`cost_basis` must be positive".to_string(),
-                    });
+                    return Err(invalid("`cost_basis` must be positive"));
                 }
 
                 let cash_flow = rm.cash_flow.unwrap_or(Decimal::ZERO);
@@ -399,17 +423,18 @@ impl ChatTool for ResearchCalcTool {
                 let total_profit = capital_gain + cash_flow;
                 let total_return_pct = (total_profit / rm.cost_basis) * dec!(100.0);
 
-                let annualized_pct = rm.days_held.and_then(|days| {
-                    if days > 0 {
+                let annualized_pct = match rm.days_held {
+                    Some(days) if days > 0 => {
                         let years = Decimal::from(days) / dec!(365.25);
-                        let ratio = ((rm.current_value + cash_flow) / rm.cost_basis).to_f64()?;
-                        let yrs = years.to_f64()?;
-                        let ann = ratio.powf(1.0 / yrs) - 1.0;
-                        Decimal::from_f64_retain(ann * 100.0).map(|d| d.round_dp(4))
-                    } else {
-                        None
+                        let ratio = (rm.current_value + cash_flow) / rm.cost_basis;
+                        if ratio > Decimal::ZERO {
+                            Some(annualized_percent(ratio, years)?)
+                        } else {
+                            None
+                        }
                     }
-                });
+                    _ => None,
+                };
 
                 Ok(ToolOutput::ok(
                     "research_calc",

@@ -1103,6 +1103,7 @@ async fn test_research_calc_position_sizing() {
             entry_price: dec!(2500.0),
             stop_loss: dec!(2450.0), // Rs 50 risk per share
             lot_size: Some(10),
+            symbol: None,
         }),
         statutory_costs: None,
         return_metrics: None,
@@ -1117,12 +1118,74 @@ async fn test_research_calc_position_sizing() {
     assert_eq!(out.payload["quantity"], 100);
 }
 
-#[tokio::test]
-async fn test_research_calc_statutory_costs() {
-    let tool = ResearchCalcTool::new();
-    let ctx = dummy_tool_context();
+fn sizing_input(risk_percent: rust_decimal::Decimal) -> serde_json::Value {
+    serde_json::to_value(ResearchCalcInput {
+        operation: CalcOperation::PositionSizing,
+        cagr: None,
+        position_sizing: Some(PositionSizingArgs {
+            capital: dec!(100000),
+            risk_percent,
+            entry_price: dec!(1000),
+            stop_loss: dec!(999),
+            lot_size: None,
+            symbol: None,
+        }),
+        statutory_costs: None,
+        return_metrics: None,
+    })
+    .unwrap()
+}
 
-    let input = serde_json::to_value(ResearchCalcInput {
+#[tokio::test]
+async fn test_research_calc_position_sizing_caps_notional() {
+    let tool = ResearchCalcTool::new();
+    let out = tool
+        .execute(sizing_input(dec!(5)), dummy_tool_context())
+        .await
+        .unwrap();
+    assert!(parse_dec(&out.payload["position_value"]) <= 100000.0);
+    assert_eq!(out.payload["capped_by_limit"], true);
+}
+
+#[tokio::test]
+async fn test_research_calc_position_sizing_rejects_bad_percent() {
+    let tool = ResearchCalcTool::new();
+    for pct in [dec!(0), dec!(150)] {
+        assert!(
+            tool.execute(sizing_input(pct), dummy_tool_context())
+                .await
+                .is_err()
+        );
+    }
+}
+
+struct FixedFees;
+
+impl tantra_core::ports::FeeSchedulePort for FixedFees {
+    fn schedule_id(&self) -> &str {
+        "test-fees"
+    }
+
+    fn estimate_order_fees(
+        &self,
+        request: &tantra_core::ports::FeeEstimateRequest,
+    ) -> Result<tantra_core::FeeBreakdown, tantra_core::ports::PortError> {
+        assert_eq!(request.instrument_kind, tantra_core::InstrumentKind::Equity);
+        assert_eq!(request.product, tantra_core::ports::FeeProduct::Delivery);
+        let inr = tantra_core::Money::inr;
+        Ok(tantra_core::FeeBreakdown {
+            brokerage: inr(dec!(0)),
+            stt: inr(dec!(100)),
+            exchange_charges: inr(dec!(3)),
+            gst: inr(dec!(1)),
+            stamp_duty: inr(dec!(15)),
+            sebi_charges: inr(dec!(1)),
+        })
+    }
+}
+
+fn costs_input() -> serde_json::Value {
+    serde_json::to_value(ResearchCalcInput {
         operation: CalcOperation::StatutoryCosts,
         cagr: None,
         position_sizing: None,
@@ -1130,18 +1193,34 @@ async fn test_research_calc_statutory_costs() {
             segment: MarketSegment::Delivery,
             side: TradeSide::Buy,
             notional: dec!(100000.0),
-            brokerage: Some(Decimal::ZERO),
+            symbol: None,
         }),
         return_metrics: None,
     })
-    .unwrap();
+    .unwrap()
+}
 
-    let out = tool.execute(input, ctx).await.unwrap();
+#[tokio::test]
+async fn test_research_calc_statutory_costs() {
+    let tool = ResearchCalcTool::with_fee_schedule(Arc::new(FixedFees));
+    let out = tool
+        .execute(costs_input(), dummy_tool_context())
+        .await
+        .unwrap();
     assert!(out.ok);
-    assert_eq!(parse_dec(&out.payload["charges"]["stt"]), 100.0); // 0.1%
-    assert_eq!(parse_dec(&out.payload["charges"]["stamp_duty"]), 15.0); // 0.015%
-    let total = parse_dec(&out.payload["total_cost"]);
-    assert!(total > 118.0 && total < 125.0);
+    assert_eq!(parse_dec(&out.payload["charges"]["stt"]), 100.0);
+    assert_eq!(parse_dec(&out.payload["total_cost"]), 120.0);
+    assert_eq!(out.payload["fee_schedule_id"], "test-fees");
+}
+
+#[tokio::test]
+async fn test_research_calc_statutory_costs_without_schedule_fails_closed() {
+    let tool = ResearchCalcTool::new();
+    assert!(
+        tool.execute(costs_input(), dummy_tool_context())
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]
