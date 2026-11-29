@@ -865,6 +865,31 @@ pub fn list_tool_definitions() -> Vec<serde_json::Value> {
                 "additionalProperties": false
             }
         }),
+        json!({
+            "name": "publish_research_dossier",
+            "description": "Publish a verifiable ResearchDossier (the final stage of the research workflow). Every number must be backed by its VerificationReceipt: data_ref_ids must resolve in this MCP session (tantra_read_result refs), and the runtime re-checks backtest run ids and the lakehouse commit. Fails closed on unbacked claims.",
+            "category": "research",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "dossier": serde_json::to_value(schemars::schema_for!(tantra_core::ResearchDossier))
+                        .unwrap_or_else(|_| json!({"type": "object"}))
+                },
+                "required": ["dossier"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "get_research_dossier",
+            "description": "Read a published research dossier by id.",
+            "category": "research",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "dossier_id": { "type": "string", "format": "uuid" } },
+                "required": ["dossier_id"],
+                "additionalProperties": false
+            }
+        }),
     ]
     .into_iter()
     .chain(strategy_loop_tool_definitions())

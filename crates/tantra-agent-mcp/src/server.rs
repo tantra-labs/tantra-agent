@@ -19,7 +19,8 @@ use tantra_agent_core::strategy_loop::{
     StrategyLoopSweepRequest, scene_annotation,
 };
 use tantra_agent_core::{
-    CatalogEntry, SessionId, ToolError, ToolOrigin, ToolSpec, UnifiedToolCatalog,
+    CatalogEntry, DossierSinkError, DossierSinkPort, SessionId, ToolError, ToolOrigin, ToolSpec,
+    UnifiedToolCatalog, ViewKind,
 };
 use tokio::sync::OnceCell;
 
@@ -131,6 +132,7 @@ pub struct McpServer {
     library: Option<Arc<dyn IndicatorLibraryPort>>,
     loop_port: Option<Arc<dyn StrategyLoopPort>>,
     run_jobs: Option<Arc<dyn RunJobPort>>,
+    dossier_sink: Option<Arc<dyn DossierSinkPort>>,
     decision_audit: Option<Arc<dyn DecisionAuditReader>>,
     /// Lazily built library-extended catalog (populated on first use when a port is set).
     library_catalog: OnceCell<CoreIndicatorCatalog>,
@@ -161,6 +163,7 @@ impl McpServer {
             library: None,
             loop_port: None,
             run_jobs: None,
+            dossier_sink: None,
             decision_audit: None,
             library_catalog: OnceCell::new(),
             chat_tools: None,
@@ -236,6 +239,15 @@ impl McpServer {
         };
         let name = entry.spec.name.as_str();
         if entry.origin == ToolOrigin::Quant {
+            match name {
+                "publish_research_dossier" => {
+                    return self.publish_research_dossier(arguments, session).await;
+                }
+                "get_research_dossier" => {
+                    return self.get_research_dossier(arguments, session).await;
+                }
+                _ => {}
+            }
             return self.call_tool(name, arguments).await;
         }
         let tool = self
@@ -305,6 +317,119 @@ impl McpServer {
     pub fn with_run_job_port(mut self, port: Arc<dyn RunJobPort>) -> Self {
         self.run_jobs = Some(port);
         self
+    }
+
+    /// Attach the dossier sink enabling `publish_research_dossier` / `get_research_dossier`.
+    pub fn with_dossier_sink(mut self, sink: Arc<dyn DossierSinkPort>) -> Self {
+        self.dossier_sink = Some(sink);
+        self
+    }
+
+    fn dossier_sink(&self) -> Result<&Arc<dyn DossierSinkPort>, McpError> {
+        self.dossier_sink.as_ref().ok_or_else(|| {
+            McpError::Unavailable(
+                "dossier store not configured; wired by the tantra-runtime composition root (tantra-agent gap 0023)".into(),
+            )
+        })
+    }
+
+    async fn publish_research_dossier(
+        &self,
+        arguments: serde_json::Value,
+        session: Option<SessionId>,
+    ) -> Result<serde_json::Value, McpError> {
+        use tantra_core::{ResearchDossier, VerificationStatus};
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Args {
+            dossier: ResearchDossier,
+        }
+        let Args { dossier } = serde_json::from_value(arguments)
+            .map_err(|e| McpError::InvalidArguments(e.to_string()))?;
+        let receipt = dossier.receipt();
+        let mut agent_checked = Vec::new();
+        for id in receipt.data_ref_ids() {
+            let uri = if id.starts_with("$tantra/ref/") {
+                id.clone()
+            } else {
+                format!("$tantra/ref/{id}")
+            };
+            if self.data_store.resolve(&uri).is_none() {
+                return Err(McpError::UnbackedClaim(format!(
+                    "data_ref_id {id} does not resolve in this session"
+                )));
+            }
+            agent_checked.push(format!("data_ref:{id}"));
+        }
+        // Defence in depth: tantra-core already rejects an evidence-free verified receipt at
+        // deserialization (InvalidArguments); keep the gate here in case that invariant loosens.
+        if receipt.status() == VerificationStatus::Verified
+            && receipt.backtest_run_ids().is_empty()
+            && receipt.data_ref_ids().is_empty()
+            && receipt.lakehouse_commit_sha().is_none()
+        {
+            return Err(McpError::UnbackedClaim(
+                "a verified receipt must cite at least one backtest run, data ref, or lakehouse commit".into(),
+            ));
+        }
+        let sink = self.dossier_sink()?;
+        let mut published = sink
+            .publish_dossier(session, dossier.clone())
+            .await
+            .map_err(map_dossier_err)?;
+        agent_checked.append(&mut published.checked);
+        published.checked = agent_checked;
+        let id = published.dossier_id.to_string();
+        let status = serde_json::to_value(published.effective_status)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_default();
+        let envelope = TantraResultEnvelope::ok(
+            format!("Published research dossier {id}"),
+            serde_json::to_value(&published)?,
+        )
+        .with_block(DisplayBlock::View {
+            kind: ViewKind::Report,
+            title: dossier.question().to_string(),
+            symbols: vec![],
+            summary: dossier.summary().to_string(),
+            highlights: vec![
+                MetricItem {
+                    label: "dossier_id".into(),
+                    value: id,
+                },
+                MetricItem {
+                    label: "status".into(),
+                    value: status,
+                },
+            ],
+            include_tools: vec![],
+        });
+        serde_json::to_value(envelope).map_err(McpError::Json)
+    }
+
+    async fn get_research_dossier(
+        &self,
+        arguments: serde_json::Value,
+        session: Option<SessionId>,
+    ) -> Result<serde_json::Value, McpError> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Args {
+            dossier_id: tantra_core::DossierId,
+        }
+        let Args { dossier_id } = serde_json::from_value(arguments)
+            .map_err(|e| McpError::InvalidArguments(e.to_string()))?;
+        let sink = self.dossier_sink()?;
+        let dossier = sink
+            .get_dossier(session, dossier_id)
+            .await
+            .map_err(map_dossier_err)?;
+        let envelope = TantraResultEnvelope::ok(
+            format!("Research dossier {dossier_id}"),
+            serde_json::to_value(&dossier)?,
+        );
+        serde_json::to_value(envelope).map_err(McpError::Json)
     }
 
     /// Attach the decision audit reader enabling `explain_decision`.
@@ -672,6 +797,10 @@ impl McpServer {
             | "chart_scene_annotate"
             | "present_view" => return self.call_loop_tool(name, arguments).await,
             "explain_decision" => return self.explain_decision(arguments).await,
+            "publish_research_dossier" => {
+                return self.publish_research_dossier(arguments, None).await;
+            }
+            "get_research_dossier" => return self.get_research_dossier(arguments, None).await,
             "run_backtest" | "get_backtest_run" | "optimize_strategy" | "get_sweep_job" => {
                 return self.call_run_job_tool(name, arguments).await;
             }
@@ -937,4 +1066,17 @@ fn apply_jq_to_envelope(
         apply_jq(&envelope, filter).map_err(|e| McpError::InvalidArguments(format!("_jq: {e}")))?;
     envelope["data"] = filtered;
     Ok(envelope)
+}
+
+fn map_dossier_err(e: DossierSinkError) -> McpError {
+    match e {
+        DossierSinkError::UnbackedClaim(m) => McpError::UnbackedClaim(m),
+        DossierSinkError::Invalid(m) => McpError::InvalidArguments(m),
+        DossierSinkError::NotFound(m) => McpError::NotFound(m),
+        DossierSinkError::Unavailable {
+            capability,
+            gap_ref,
+        } => McpError::Unavailable(format!("{capability} unavailable (see {gap_ref})")),
+        other => McpError::Internal(other.to_string()),
+    }
 }

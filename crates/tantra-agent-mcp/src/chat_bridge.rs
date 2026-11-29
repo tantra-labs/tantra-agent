@@ -48,7 +48,9 @@ pub fn chat_tool_category(name: &str) -> &'static str {
 fn quant_tool_risk(name: &str) -> ToolRisk {
     match name {
         "run_backtest" | "optimize_strategy" | "strategy_loop_sweep" => ToolRisk::Execute,
-        "present_view" | "chart_scene_annotate" => ToolRisk::LocalWrite,
+        "present_view" | "chart_scene_annotate" | "publish_research_dossier" => {
+            ToolRisk::LocalWrite
+        }
         _ => ToolRisk::ReadOnly,
     }
 }

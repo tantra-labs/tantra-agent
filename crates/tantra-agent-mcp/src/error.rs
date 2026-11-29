@@ -47,6 +47,10 @@ pub enum McpError {
     #[error("Upstream library error: {0}")]
     Upstream(String),
 
+    /// Receipt cites evidence that does not resolve
+    #[error("Unbacked claim: {0}")]
+    UnbackedClaim(String),
+
     /// Internal error
     #[error("Internal error: {0}")]
     Internal(String),

@@ -18,6 +18,7 @@
 //!   (implementation in `src/memory/`)
 
 pub mod decision;
+pub mod dossier_sink;
 pub mod error;
 pub mod indicators;
 pub mod jobs;
@@ -38,6 +39,7 @@ pub mod view;
 pub use decision::{
     DecisionParser, SEBI_ALGO_ID_REGEX, extract_json_payload, is_valid_sebi_algo_id,
 };
+pub use dossier_sink::{DossierSinkError, DossierSinkPort, PublishedDossier};
 pub use error::{CatalogError, DecisionError};
 pub use indicators::{
     IndicatorCatalog, IndicatorCategory, IndicatorInvocation, IndicatorSpec, ParameterSpec,
