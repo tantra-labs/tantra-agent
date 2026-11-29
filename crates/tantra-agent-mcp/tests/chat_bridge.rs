@@ -236,3 +236,26 @@ async fn calls_accept_prefixed_and_unprefixed_catalog_names() {
         .expect("prefixed read-only chat tool resolves");
     assert_eq!(chat["data"]["session"], json!(true));
 }
+
+/// `handle_message_in_session` forwards the session id to chat tools on `tools/call`.
+#[tokio::test]
+async fn rpc_in_session_forwards_session() {
+    let s = server();
+    let msg = RpcMessage::Request {
+        id: json!(9),
+        method: "tools/call".into(),
+        params: json!({"name": "echo_read", "arguments": {}}),
+    };
+    let session_flag = |resp: Option<RpcMessage>| match resp {
+        Some(RpcMessage::Response {
+            result: Some(r), ..
+        }) => r["structuredContent"]["data"]["session"].clone(),
+        other => panic!("unexpected {other:?}"),
+    };
+    let with = s
+        .handle_message_in_session(&msg, Some(SessionId::new()))
+        .await;
+    assert_eq!(session_flag(with), json!(true));
+    let without = s.handle_message(&msg).await;
+    assert_eq!(session_flag(without), json!(false));
+}

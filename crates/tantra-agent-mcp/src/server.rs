@@ -651,16 +651,32 @@ impl McpServer {
         serde_json::to_value(envelope).map_err(McpError::Json)
     }
 
-    /// Handle an incoming JSON-RPC 2.0 message and generate a response.
+    /// Handle an incoming JSON-RPC 2.0 message and generate a response (no session: chat tools
+    /// that need a caller, and dossier publishing, refuse).
     pub async fn handle_message(&self, message: &RpcMessage) -> Option<RpcMessage> {
+        self.handle_message_in_session(message, None).await
+    }
+
+    /// Handle a JSON-RPC 2.0 message on behalf of `session`. Hosts that bind MCP sessions to
+    /// callers (the `tantra-runtime` `/api/v2/mcp` route) pass the bound session so `tools/call`
+    /// reaches chat tools and `publish_research_dossier` scoped to that caller.
+    pub async fn handle_message_in_session(
+        &self,
+        message: &RpcMessage,
+        session: Option<SessionId>,
+    ) -> Option<RpcMessage> {
         match message {
             RpcMessage::Request { id, method, params } => {
-                let resp = self.dispatch(method, params.clone(), id.clone()).await;
+                let resp = self
+                    .dispatch(method, params.clone(), id.clone(), session)
+                    .await;
                 Some(resp)
             }
             RpcMessage::Notification { method, params } => {
                 // Notifications do not return responses per JSON-RPC 2.0
-                let _ = self.dispatch(method, params.clone(), json!(null)).await;
+                let _ = self
+                    .dispatch(method, params.clone(), json!(null), session)
+                    .await;
                 None
             }
             RpcMessage::Response { .. } => None,
@@ -673,6 +689,7 @@ impl McpServer {
         method: &str,
         params: serde_json::Value,
         id: serde_json::Value,
+        session: Option<SessionId>,
     ) -> RpcMessage {
         match method {
             "initialize" => {
@@ -788,7 +805,7 @@ impl McpServer {
                     .filter(|s| !s.is_empty())
                     .map(str::to_string);
 
-                match self.call_tool_in_session(name, arguments, None).await {
+                match self.call_tool_in_session(name, arguments, session).await {
                     Ok(tool_result) => {
                         let tool_result = match jq_filter {
                             Some(filter) => match apply_jq_to_envelope(tool_result, &filter) {
