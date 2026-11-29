@@ -47,8 +47,9 @@ use tantra_agent_chat_tools::ports::trade_intent::{
 };
 use tantra_agent_chat_tools::statement::format_ledger_statement;
 use tantra_agent_chat_tools::tax::compute_capital_gains;
+use tantra_agent_chat_tools::{PortfolioViewTool, PositionsViewTool};
 use tantra_agent_chat_tools::{create_alert_tools, register_alert_tools};
-use tantra_agent_core::ToolError;
+use tantra_agent_core::{SessionId, ToolError};
 use tantra_core::{
     AccountId, AlgoId, ClientOrderId, Exchange, InstrumentId, Level, LevelId, LevelKind, LevelMap,
     LevelSide, Money, OrderSide, OrderStatus, OrderType, PositionSide, Price, PriceBand, Quantity,
@@ -3532,4 +3533,101 @@ async fn test_experimental_study_and_outlier_news_tools() {
         .unwrap();
     assert_eq!(offline_out.payload["news_archive_available"], false);
     assert_eq!(offline_out.payload["macro_calendar_available"], true);
+}
+
+/// Reader whose own methods are unusable; only the reader returned by `scoped` serves data.
+struct ScopingReader {
+    seen: Arc<tokio::sync::Mutex<Vec<Option<SessionId>>>>,
+    fail: bool,
+}
+
+#[async_trait]
+impl PortfolioReader for ScopingReader {
+    async fn accounts(&self) -> Result<Vec<AccountSummary>, PortError> {
+        Err(PortError::unavailable("unscoped"))
+    }
+    async fn positions(&self, _account: &AccountId) -> Result<Vec<PositionRecord>, PortError> {
+        Err(PortError::unavailable("unscoped"))
+    }
+    async fn tax_lots(
+        &self,
+        _account: &AccountId,
+        _instrument: &InstrumentId,
+    ) -> Result<Vec<TaxLot>, PortError> {
+        Err(PortError::unavailable("unscoped"))
+    }
+    async fn cash(&self, _account: &AccountId) -> Result<Vec<Money>, PortError> {
+        Err(PortError::unavailable("unscoped"))
+    }
+    async fn orders(
+        &self,
+        _account: &AccountId,
+        _filter: OrderFilter,
+    ) -> Result<Vec<OrderRecord>, PortError> {
+        Err(PortError::unavailable("unscoped"))
+    }
+    async fn realized_pnl(
+        &self,
+        _account: &AccountId,
+        _range: DateRange,
+    ) -> Result<Money, PortError> {
+        Err(PortError::unavailable("unscoped"))
+    }
+    async fn scoped(
+        &self,
+        session: Option<SessionId>,
+    ) -> Result<Option<Arc<dyn PortfolioReader>>, PortError> {
+        self.seen.lock().await.push(session);
+        if self.fail {
+            return Err(PortError::unavailable("no caller"));
+        }
+        Ok(Some(Arc::new(MockPortfolioReader)))
+    }
+}
+
+fn tool_context_for(session: Option<SessionId>) -> ToolContext {
+    let (tx, _) = mpsc::channel(16);
+    ToolContext::new(session, TurnId(1), CallId::new("call-1"), tx)
+}
+
+#[tokio::test]
+async fn portfolio_tools_read_through_scoped_reader() {
+    let seen = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+    let sid = SessionId::new_v4();
+
+    let reader: Arc<dyn PortfolioReader> = Arc::new(ScopingReader {
+        seen: Arc::clone(&seen),
+        fail: false,
+    });
+    let view = PortfolioViewTool::new(Arc::clone(&reader), None);
+    let out = view
+        .execute(serde_json::json!({}), tool_context_for(Some(sid)))
+        .await
+        .unwrap();
+    assert!(out.ok);
+    assert!(out.payload.to_string().contains("ACC-01"));
+
+    let pos = PositionsViewTool::new(reader, None);
+    let out = pos
+        .execute(
+            serde_json::json!({ "account": "ACC-01" }),
+            tool_context_for(Some(sid)),
+        )
+        .await
+        .unwrap();
+    assert!(out.ok);
+    assert_eq!(out.payload["count"], 1);
+
+    assert_eq!(*seen.lock().await, vec![Some(sid), Some(sid)]);
+}
+
+#[tokio::test]
+async fn portfolio_tools_fail_closed_when_scoping_fails() {
+    let seen = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+    let reader: Arc<dyn PortfolioReader> = Arc::new(ScopingReader { seen, fail: true });
+    let view = PortfolioViewTool::new(reader, None);
+    let res = view
+        .execute(serde_json::json!({}), tool_context_for(None))
+        .await;
+    assert!(res.is_err());
 }

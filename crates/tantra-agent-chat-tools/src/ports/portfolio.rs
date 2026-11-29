@@ -1,8 +1,11 @@
 //! Portfolio read port and DTO contracts (§6.2).
 
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use tantra_agent_core::SessionId;
 use tantra_core::{AccountId, AlgoId, InstrumentId, Money, OrderStatus};
 use tantra_ledger::PositionRecord;
 use tantra_ledger::TaxLot;
@@ -86,4 +89,28 @@ pub trait PortfolioReader: Send + Sync + 'static {
     /// Retrieve realized profit and loss for an account across an optional date range.
     async fn realized_pnl(&self, account: &AccountId, range: DateRange)
     -> Result<Money, PortError>;
+
+    /// Narrows this reader to the caller behind chat `session`.
+    ///
+    /// `Ok(None)` (the default) keeps serving from `self`, for single-tenant readers. A
+    /// multi-tenant reader returns the caller's reader, or an error to fail closed when the
+    /// session has no known caller. Tools call this through [`scoped_reader`] before reading.
+    async fn scoped(
+        &self,
+        _session: Option<SessionId>,
+    ) -> Result<Option<Arc<dyn PortfolioReader>>, PortError> {
+        Ok(None)
+    }
+}
+
+/// The reader a tool should use for `session`: [`PortfolioReader::scoped`]'s narrowed reader,
+/// or `reader` itself when it does not narrow.
+pub async fn scoped_reader(
+    reader: &Arc<dyn PortfolioReader>,
+    session: Option<SessionId>,
+) -> Result<Arc<dyn PortfolioReader>, PortError> {
+    Ok(reader
+        .scoped(session)
+        .await?
+        .unwrap_or_else(|| Arc::clone(reader)))
 }

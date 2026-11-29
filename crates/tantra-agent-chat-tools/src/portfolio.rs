@@ -15,7 +15,7 @@ use tantra_core::{AccountId, Money};
 
 use crate::market::parse_instrument;
 use crate::ports::market::MarketReader;
-use crate::ports::portfolio::{DateRange, OrderFilter, PortfolioReader};
+use crate::ports::portfolio::{DateRange, OrderFilter, PortfolioReader, scoped_reader};
 
 /// Helper to parse optional RFC3339 timestamp.
 fn parse_timestamp(s: &str) -> Option<DateTime<Utc>> {
@@ -76,25 +76,27 @@ impl ChatTool for PortfolioViewTool {
         Ok(ToolPlan::new(format!("View portfolio for `{acc}`")))
     }
 
-    async fn execute(&self, input: Value, _ctx: ToolContext) -> Result<ToolOutput, ToolError> {
+    async fn execute(&self, input: Value, ctx: ToolContext) -> Result<ToolOutput, ToolError> {
         let args: PortfolioViewInput =
             serde_json::from_value(input).map_err(|e| ToolError::InvalidArguments {
                 tool: "portfolio_view".to_string(),
                 message: format!("schema validation failure: {e}"),
             })?;
 
+        let portfolio = scoped_reader(&self.portfolio, ctx.session_id)
+            .await
+            .map_err(|e| e.into_tool_error("portfolio_view"))?;
+
         let accounts = match args.account {
             Some(ref acc) => {
                 let id = AccountId::new(acc);
-                let all = self
-                    .portfolio
+                let all = portfolio
                     .accounts()
                     .await
                     .map_err(|e| e.into_tool_error("portfolio_view"))?;
                 all.into_iter().filter(|a| a.account_id == id).collect()
             }
-            None => self
-                .portfolio
+            None => portfolio
                 .accounts()
                 .await
                 .map_err(|e| e.into_tool_error("portfolio_view"))?,
@@ -103,18 +105,12 @@ impl ChatTool for PortfolioViewTool {
         let mut account_views = Vec::new();
 
         for acc in accounts {
-            let cash = self
-                .portfolio
-                .cash(&acc.account_id)
-                .await
-                .unwrap_or_default();
-            let positions = self
-                .portfolio
+            let cash = portfolio.cash(&acc.account_id).await.unwrap_or_default();
+            let positions = portfolio
                 .positions(&acc.account_id)
                 .await
                 .unwrap_or_default();
-            let realized = self
-                .portfolio
+            let realized = portfolio
                 .realized_pnl(&acc.account_id, DateRange::default())
                 .await
                 .unwrap_or_else(|_| Money::zero_inr());
@@ -227,12 +223,16 @@ impl ChatTool for PositionsViewTool {
         Ok(ToolPlan::new(format!("Inspect open positions for `{acc}`")))
     }
 
-    async fn execute(&self, input: Value, _ctx: ToolContext) -> Result<ToolOutput, ToolError> {
+    async fn execute(&self, input: Value, ctx: ToolContext) -> Result<ToolOutput, ToolError> {
         let args: PositionsViewInput =
             serde_json::from_value(input).map_err(|e| ToolError::InvalidArguments {
                 tool: "positions_view".to_string(),
                 message: format!("schema validation failure: {e}"),
             })?;
+
+        let portfolio = scoped_reader(&self.portfolio, ctx.session_id)
+            .await
+            .map_err(|e| e.into_tool_error("positions_view"))?;
 
         let account_id = AccountId::new(&args.account);
         let filter_inst = args
@@ -241,8 +241,7 @@ impl ChatTool for PositionsViewTool {
             .map(parse_instrument)
             .transpose()?;
 
-        let mut positions = self
-            .portfolio
+        let mut positions = portfolio
             .positions(&account_id)
             .await
             .map_err(|e| e.into_tool_error("positions_view"))?;
@@ -355,12 +354,16 @@ impl ChatTool for OrdersViewTool {
         Ok(ToolPlan::new(format!("Query orders for `{acc}`")))
     }
 
-    async fn execute(&self, input: Value, _ctx: ToolContext) -> Result<ToolOutput, ToolError> {
+    async fn execute(&self, input: Value, ctx: ToolContext) -> Result<ToolOutput, ToolError> {
         let args: OrdersViewInput =
             serde_json::from_value(input).map_err(|e| ToolError::InvalidArguments {
                 tool: "orders_view".to_string(),
                 message: format!("schema validation failure: {e}"),
             })?;
+
+        let portfolio = scoped_reader(&self.portfolio, ctx.session_id)
+            .await
+            .map_err(|e| e.into_tool_error("orders_view"))?;
 
         let account_id = AccountId::new(&args.account);
         let instrument = args
@@ -376,8 +379,7 @@ impl ChatTool for OrdersViewTool {
             limit: args.limit,
         };
 
-        let orders = self
-            .portfolio
+        let orders = portfolio
             .orders(&account_id, filter)
             .await
             .map_err(|e| e.into_tool_error("orders_view"))?;
@@ -473,18 +475,21 @@ impl ChatTool for TaxLotsViewTool {
         )))
     }
 
-    async fn execute(&self, input: Value, _ctx: ToolContext) -> Result<ToolOutput, ToolError> {
+    async fn execute(&self, input: Value, ctx: ToolContext) -> Result<ToolOutput, ToolError> {
         let args: TaxLotsViewInput =
             serde_json::from_value(input).map_err(|e| ToolError::InvalidArguments {
                 tool: "taxlots_view".to_string(),
                 message: format!("schema validation failure: {e}"),
             })?;
 
+        let portfolio = scoped_reader(&self.portfolio, ctx.session_id)
+            .await
+            .map_err(|e| e.into_tool_error("taxlots_view"))?;
+
         let account_id = AccountId::new(&args.account);
         let inst = parse_instrument(&args.instrument)?;
 
-        let lots = self
-            .portfolio
+        let lots = portfolio
             .tax_lots(&account_id, &inst)
             .await
             .map_err(|e| e.into_tool_error("taxlots_view"))?;
@@ -572,20 +577,23 @@ impl ChatTool for PnlViewTool {
         Ok(ToolPlan::new(format!("Query realized PnL for `{acc}`")))
     }
 
-    async fn execute(&self, input: Value, _ctx: ToolContext) -> Result<ToolOutput, ToolError> {
+    async fn execute(&self, input: Value, ctx: ToolContext) -> Result<ToolOutput, ToolError> {
         let args: PnlViewInput =
             serde_json::from_value(input).map_err(|e| ToolError::InvalidArguments {
                 tool: "pnl_view".to_string(),
                 message: format!("schema validation failure: {e}"),
             })?;
 
+        let portfolio = scoped_reader(&self.portfolio, ctx.session_id)
+            .await
+            .map_err(|e| e.into_tool_error("pnl_view"))?;
+
         let account_id = AccountId::new(&args.account);
         let start_dt = args.start.as_deref().and_then(parse_timestamp);
         let end_dt = args.end.as_deref().and_then(parse_timestamp);
         let range = DateRange::new(start_dt, end_dt);
 
-        let realized = self
-            .portfolio
+        let realized = portfolio
             .realized_pnl(&account_id, range)
             .await
             .map_err(|e| e.into_tool_error("pnl_view"))?;
