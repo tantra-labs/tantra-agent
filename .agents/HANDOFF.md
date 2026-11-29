@@ -1,12 +1,22 @@
 # HANDOFF — tantra-agent
 
-**Date**: 2026-11-14 · Repo: `tantra-agent` · Branch: `main`
+**Date**: 2026-11-29 · Repo: `tantra-agent` · Branch: `main`
 
-## Latest Batch (2026-11-21)
-- Plan 0020 `present_view` landed in `9859f6f`: `DisplayBlock::View`, `ViewKind`, `PresentViewTool`, MCP `present_view`.
-- Plan 0019: `connect_ws` and the `ClientOptions.approve` flag landed in `c91301a`.
-- Plan 0019 Phase 2 (runtime `756d267`) and Phase 3 for the TUI (ui `86d35ee`) are done.
-- Next: `tantra ask` on `AcpClient`, then Phases 4–6.
+## Latest Batch (2026-11-29): plan 0022, agent side complete
+- **Phase A**:
+  - `a2a7e7a`: `research_calc` delegates to `tantra_core::calculate_position_size` and an injected `FeeSchedulePort`; no f64.
+  - `0c42bd2`: `tantra_agent_core::quant_ports` (`AllocationEnginePort`, `OptionPricingPort`). `tantra-agent-mcp` no longer depends on `tantra-ledger-allocation` or `tantra-market-pricing`. The R1/R4 exceptions are retired.
+  - `bf16af0`: `UnifiedToolCatalog`; read-only chat tools over MCP (`McpServer::with_chat_tools`, `call_tool_in_session`); MCP quant tools mounted in chat (`register_quant_chat_tools`).
+- **Phase B**:
+  - `88fa281`: `DossierSinkPort` + `publish_research_dossier` / `get_research_dossier`.
+  - `f0057a6`: `AgentSpec`, 4 specialists, MCP `prompts/list` / `prompts/get`.
+  - `49f8de7`: UC1–UC3 replay across chat and MCP.
+- **Composition contract for `tantra-runtime` B3** (runtime gap 0041). Gaps 0022/0023 stay open until it lands:
+  - Wire `McpServer::with_allocation_engine` / `with_option_pricing` / `with_dossier_sink` / `with_chat_tools`, and `ResearchCalcTool::with_fee_schedule` (`IndiaFeeSchedule`).
+  - Order: chat registry → `snapshot()` → `McpServer::with_chat_tools` → `Arc` → `register_quant_chat_tools(&mut registry, server)` → host uses `registry.snapshot()`.
+  - Pass the MCP session id to `call_tool_in_session` for caller scoping.
+  - Until then, the allocation, pricing, fee and dossier tools answer "not configured".
+- **Follow-ups**: gap 0024 (per-turn schema disclosure), gap 0025 (`DelegateTool` / `CoordinationMode`).
 
 ## Phase / Slice Status
 
@@ -122,9 +132,7 @@
   - Plan 0010 (T6.12, Implemented): close `tantra-data` 0017/0019, `tantra-market` 0006, and
     wire `ParquetOpenInterestStore` + `BuildupAnalyzer` into `FeedMarketReader::oi_buildup`
     (runtime gap 0007 item 13).
-- **R4 architectural-dependency test** (pre-existing): **resolved 2026-11-14** — R1 and R4
-  widened for the two intentional `tantra-agent-mcp` compute edges (`tantra-market-pricing`,
-  `tantra-ledger-allocation`); test green, rules in `docs/design/architecture.md` §2.
+- **Dependency rules**: R1/R4 have no exceptions since `0c42bd2`. Compute engines are injected through `quant_ports` (`docs/design/architecture.md` §2).
 - **Filing discipline**: new chat-tool categories need provider-repo gap docs (`tantra-data`
   next 0023+; `tantra-market` next 0007+) before tool code.
 

@@ -1,6 +1,6 @@
 # Plan 0022: Unified MCP & ACP Tool Catalog, Autonomous Research Specialists & Verifiable Dossier Publishing
 
-**Status**: Proposed (Planning-Only — No Code Landed)
+**Status**: Agent side implemented (2026-11-29). Phase A: `a2a7e7a`, `0c42bd2`, `bf16af0`. Phase B: `88fa281`, `f0057a6`, `49f8de7`. Runtime wiring pending (runtime plan 0014 B3, gap 0041).
 **Date**: 2026-11-28
 **Target Scope**: `tantra-agent-core`, `tantra-agent-mcp`, `tantra-agent-chat`, `tantra-agent-chat-tools`, `tantra-agent-acp`, `tantra-agent-prompt`
 **Master Plan**: [`docs/plans/0024-autonomous-portfolio-aware-verifiable-research-platform.md`](../../../docs/plans/0024-autonomous-portfolio-aware-verifiable-research-platform.md) · Extends [`docs/design/0005-agent-orchestration-over-acp.md`](../../../docs/design/0005-agent-orchestration-over-acp.md) & [`0019-unified-acp-agent-protocol.md`](0019-unified-acp-agent-protocol.md)

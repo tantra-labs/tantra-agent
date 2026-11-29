@@ -1,6 +1,6 @@
 # 0022 — Split-brain MCP vs Chat tool catalogs, R1/R4 dependency leak in `tantra-agent-mcp`, and `calc.rs` sizing/fee duplication
 
-**Status**: open
+**Status**: open: agent side complete (2026-11-29: `a2a7e7a` calc.rs → tantra-core sizing + `FeeSchedulePort`; `0c42bd2` quant ports, R1/R4 exceptions retired; `bf16af0` `UnifiedToolCatalog` + chat↔MCP bridge). It closes when the `tantra-runtime` composition root wires the real `AllocationEnginePort` / `OptionPricingPort` / `FeeSchedulePort` adapters and the bridge (runtime plan 0014 B3, gap 0041). Until then those tools answer "not configured". Follow-up: [0024](0024-progressive-tool-schema-disclosure-in-chat-turns.md).
 **Area**: `tantra-agent-core`, `tantra-agent-mcp`, `tantra-agent-chat-tools` (high)
 **Plan**: [`0022`](../plans/0022-unified-mcp-acp-autonomous-research-and-dossier-workflow.md) (root [`0024`](../../../docs/plans/0024-autonomous-portfolio-aware-verifiable-research-platform.md), root gap [`0031`](../../../docs/gaps/0031-mcp-chat-tool-split-and-external-agent-ui-blindness.md))
 

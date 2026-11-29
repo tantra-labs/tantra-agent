@@ -1,6 +1,6 @@
 # 0023 — Missing autonomous wealth/options/SIP specialist `AgentSpec`s, MCP workflow prompts, and verifiable `publish_research_dossier` tool
 
-**Status**: open
+**Status**: open: agent side complete (2026-11-29: `88fa281` `DossierSinkPort` + `publish_research_dossier` / `get_research_dossier`; `f0057a6` `AgentSpec`, 4 specialists, MCP `prompts/list`/`prompts/get`; `49f8de7` UC1–UC3 replay across chat and MCP). It closes when `tantra-runtime` implements `DossierSinkPort` over its caller-scoped dossier store (runtime plan 0014 B3, gap 0041). Follow-up: [0025](0025-agent-spec-delegation-and-coordination-mode.md).
 **Area**: `tantra-agent-core`, `tantra-agent-prompt`, `tantra-agent-mcp`, `tantra-agent-acp` (high)
 **Plan**: [`0022`](../plans/0022-unified-mcp-acp-autonomous-research-and-dossier-workflow.md) (root [`0024`](../../../docs/plans/0024-autonomous-portfolio-aware-verifiable-research-platform.md), root gap [`0031`](../../../docs/gaps/0031-mcp-chat-tool-split-and-external-agent-ui-blindness.md))
 
