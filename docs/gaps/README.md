@@ -20,6 +20,7 @@ Per workspace rule `.agents/rules/gap-tracking.md`:
 | [0021](0021-trader-loop-audit-composition-root.md) | No composition root runs a `TraderLoop` with the decision audit writer | `tantra-agent-trader-loop`, `tantra-runtime` (medium) |
 | [0022](0022-unify-mcp-and-chat-tool-catalogs-and-remove-r4-deps.md) | Split-brain MCP vs Chat tool catalogs, R1/R4 dependency leak in `tantra-agent-mcp`, and `calc.rs` sizing/fee duplication | `tantra-agent-core`, `tantra-agent-mcp`, `tantra-agent-chat-tools` (high; plan `0022`, root plan `0024`) |
 | [0023](0023-wealth-options-and-sip-specialist-specs-and-publish-dossier-tool.md) | Missing autonomous wealth/options/SIP specialist `AgentSpec`s, MCP workflow prompts, and verifiable `publish_research_dossier` tool | `tantra-agent-core`, `tantra-agent-prompt`, `tantra-agent-mcp`, `tantra-agent-acp` (high; plan `0022`, root plan `0024`) |
+| [0024](0024-progressive-tool-schema-disclosure-in-chat-turns.md) | Chat turns still send every tool schema; two-tier discovery is advisory only | `tantra-agent-chat`, `tantra-agent-core` (medium; plan `0022` A3 follow-up) |
 
 ## Closed Gaps
 

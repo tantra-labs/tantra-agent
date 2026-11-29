@@ -32,6 +32,7 @@ pub mod result;
 pub mod run_jobs;
 pub mod strategy_loop;
 pub mod tool;
+pub mod tool_catalog;
 pub mod view;
 
 pub use decision::{
@@ -73,4 +74,5 @@ pub use strategy_loop::{
     scene_annotation,
 };
 pub use tool::{ToolCall, ToolError, ToolOutput, ToolSpec};
+pub use tool_catalog::{CatalogEntry, ToolOrigin, UnifiedToolCatalog};
 pub use view::{PresentViewRequest, ViewError, present_view};

@@ -3,6 +3,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::sync::Arc;
+use tantra_agent_chat::event::{CallId, TurnId};
+use tantra_agent_chat::permission::ToolRisk;
+use tantra_agent_chat::{PlanContext, ToolContext, ToolSet};
 use tantra_agent_core::indicators::IndicatorCatalog as CoreIndicatorCatalog;
 use tantra_agent_core::library::{
     IndicatorComputeRequest, IndicatorLibraryPort, LibraryDescribeRequest, LibrarySearchRequest,
@@ -15,7 +18,12 @@ use tantra_agent_core::strategy_loop::{
     SceneAnnotateRequest, StrategyHedgeRequest, StrategyLoopEvalRequest, StrategyLoopPort,
     StrategyLoopSweepRequest, scene_annotation,
 };
+use tantra_agent_core::{
+    CatalogEntry, SessionId, ToolError, ToolOrigin, ToolSpec, UnifiedToolCatalog,
+};
 use tokio::sync::OnceCell;
+
+use crate::chat_bridge::chat_tool_category;
 
 use crate::error::McpError;
 use crate::tools::{
@@ -126,6 +134,8 @@ pub struct McpServer {
     decision_audit: Option<Arc<dyn DecisionAuditReader>>,
     /// Lazily built library-extended catalog (populated on first use when a port is set).
     library_catalog: OnceCell<CoreIndicatorCatalog>,
+    /// Optional in-process chat tools; only read-only ones are exposed over MCP.
+    chat_tools: Option<ToolSet>,
 }
 
 impl Default for McpServer {
@@ -153,6 +163,113 @@ impl McpServer {
             run_jobs: None,
             decision_audit: None,
             library_catalog: OnceCell::new(),
+            chat_tools: None,
+        }
+    }
+
+    /// Attach a chat tool snapshot. Only `ToolRisk::ReadOnly` chat tools are
+    /// exposed over MCP (listed, searchable, callable); write, execute,
+    /// external and trade tools are never exposed because MCP has no
+    /// permission prompt. MCP quant tools win name collisions.
+    pub fn with_chat_tools(mut self, tools: ToolSet) -> Self {
+        self.chat_tools = Some(tools);
+        self
+    }
+
+    /// Unified catalog of MCP quant tools plus MCP-exposable chat tools.
+    pub fn catalog(&self) -> UnifiedToolCatalog {
+        let mut catalog = UnifiedToolCatalog::new();
+        for def in list_tool_definitions() {
+            let name = def.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            if name.is_empty() {
+                continue;
+            }
+            let description = def
+                .get("description")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let schema = def.get("inputSchema").cloned().unwrap_or(json!({}));
+            let category = def
+                .get("category")
+                .and_then(|v| v.as_str())
+                .unwrap_or("quant")
+                .to_string();
+            catalog.insert(CatalogEntry {
+                spec: ToolSpec::new(name, description, schema),
+                category,
+                origin: ToolOrigin::Quant,
+            });
+        }
+        if let Some(chat) = &self.chat_tools {
+            for spec in chat.specs() {
+                let exposable = chat
+                    .get(&spec.name)
+                    .is_some_and(|t| matches!(t.traits().risk, ToolRisk::ReadOnly));
+                if !exposable {
+                    continue;
+                }
+                let category = chat_tool_category(&spec.name).to_string();
+                catalog.insert(CatalogEntry {
+                    spec,
+                    category,
+                    origin: ToolOrigin::Chat,
+                });
+            }
+        }
+        catalog
+    }
+
+    /// Call a tool by name, routing to MCP quant tools first and then to
+    /// MCP-exposable (read-only) chat tools by exact name.
+    pub async fn call_tool_in_session(
+        &self,
+        name: &str,
+        arguments: serde_json::Value,
+        session: Option<SessionId>,
+    ) -> Result<serde_json::Value, McpError> {
+        // Resolve through the catalog so calls accept the same names `tantra_describe_tool`
+        // does (`x` / `tantra_x`). The catalog only holds MCP-exposable tools; the exact-name and
+        // ReadOnly checks below are re-applied as defence in depth.
+        let catalog = self.catalog();
+        let Some(entry) = catalog.get(name) else {
+            return Err(McpError::MethodNotFound(format!("unknown tool: {name}")));
+        };
+        let name = entry.spec.name.as_str();
+        if entry.origin == ToolOrigin::Quant {
+            return self.call_tool(name, arguments).await;
+        }
+        let tool = self
+            .chat_tools
+            .as_ref()
+            .and_then(|set| set.get(name))
+            .filter(|t| t.spec().name == name && matches!(t.traits().risk, ToolRisk::ReadOnly));
+        let Some(tool) = tool else {
+            return Err(McpError::MethodNotFound(format!("unknown tool: {name}")));
+        };
+        let map_err = |e: ToolError| match e {
+            ToolError::InvalidArguments { message, .. } => McpError::InvalidArguments(message),
+            ToolError::UnknownTool(n) => McpError::MethodNotFound(format!("unknown tool: {n}")),
+            ToolError::PermissionDenied(_, m) => McpError::Unavailable(m),
+            other => McpError::Internal(other.to_string()),
+        };
+        tool.plan(&arguments, &PlanContext::new(session.as_ref()))
+            .map_err(map_err)?;
+        let (tx, _rx) = tokio::sync::mpsc::channel(16);
+        let ctx = ToolContext::new(
+            session,
+            TurnId(0),
+            CallId::new(uuid::Uuid::new_v4().to_string()),
+            tx,
+        );
+        let output = tool.execute(arguments, ctx).await.map_err(map_err)?;
+        if output.ok {
+            serde_json::to_value(TantraResultEnvelope::ok(
+                format!("{name} result"),
+                output.payload,
+            ))
+            .map_err(McpError::Json)
+        } else {
+            Err(McpError::Upstream(output.payload.to_string()))
         }
     }
 
@@ -452,7 +569,18 @@ impl McpServer {
                 }
             }
             "tools/list" => {
-                let tools = list_tool_definitions();
+                let tools: Vec<serde_json::Value> = self
+                    .catalog()
+                    .entries()
+                    .map(|e| {
+                        json!({
+                            "name": e.spec.name,
+                            "description": e.spec.description,
+                            "inputSchema": e.spec.parameters,
+                            "category": e.category,
+                        })
+                    })
+                    .collect();
                 let result = json!({ "tools": tools });
                 RpcMessage::Response {
                     id,
@@ -474,7 +602,7 @@ impl McpServer {
                     .filter(|s| !s.is_empty())
                     .map(str::to_string);
 
-                match self.call_tool(name, arguments).await {
+                match self.call_tool_in_session(name, arguments, None).await {
                     Ok(tool_result) => {
                         let tool_result = match jq_filter {
                             Some(filter) => match apply_jq_to_envelope(tool_result, &filter) {
@@ -632,30 +760,17 @@ impl McpServer {
         let category = arguments.get("category").and_then(|v| v.as_str());
 
         let query_lower = query.to_lowercase();
-        let tools = list_tool_definitions();
+        let catalog = self.catalog();
 
-        let mut matches: Vec<serde_json::Value> = tools
+        let mut matches: Vec<serde_json::Value> = catalog
+            .search(query, category)
             .into_iter()
-            .filter(|tool| {
-                let name = tool["name"].as_str().unwrap_or("").to_lowercase();
-                let desc = tool["description"].as_str().unwrap_or("").to_lowercase();
-                let cat = tool.get("category").and_then(|v| v.as_str()).unwrap_or("");
-                let matches_query = name.contains(&query_lower) || desc.contains(&query_lower);
-                // "all" means no category filter; otherwise match exact category.
-                let matches_category = category.is_none_or(|c| c == "all" || cat == c);
-                matches_query && matches_category
-            })
-            .map(|tool| {
-                let tagline = tool["description"].as_str().unwrap_or("").to_string();
-                let category = tool
-                    .get("category")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("all")
-                    .to_string();
+            .map(|e| {
                 serde_json::json!({
-                    "name": tool["name"],
-                    "category": category,
-                    "tagline": tagline,
+                    "name": e.spec.name,
+                    "category": e.category,
+                    "tagline": e.spec.description,
+                    "origin": e.origin,
                 })
             })
             .collect();
@@ -713,11 +828,17 @@ impl McpServer {
             .and_then(|v| v.as_str())
             .ok_or_else(|| McpError::InvalidArguments("missing tool_name".to_string()))?;
 
-        let tools = list_tool_definitions();
-        let tool = tools
-            .into_iter()
-            .find(|t| t["name"] == tool_name)
+        let catalog = self.catalog();
+        let entry = catalog
+            .get(tool_name)
             .ok_or_else(|| McpError::MethodNotFound(format!("unknown tool: {tool_name}")))?;
+        let tool = json!({
+            "name": entry.spec.name,
+            "description": entry.spec.description,
+            "inputSchema": entry.spec.parameters,
+            "category": entry.category,
+            "origin": entry.origin,
+        });
 
         let envelope = TantraResultEnvelope::ok(
             format!("Tool schema for '{tool_name}'"),
