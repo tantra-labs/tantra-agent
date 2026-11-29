@@ -332,12 +332,13 @@ impl ChatTool for ResearchCalcTool {
                 if sc.notional <= Decimal::ZERO {
                     return Err(invalid("`notional` must be positive"));
                 }
-                // fee schedule injected by the tantra-runtime composition root (tantra-agent gap 0022)
+                // fee schedule injected by the tantra-runtime composition root; hosts without it
+                // (standalone tools) fail closed (tantra-agent gap 0026)
                 let fees = self.fee_schedule.as_ref().ok_or_else(|| {
                     exec_err(
                         tantra_core::ports::PortError::Unavailable {
                             capability: "fee_schedule",
-                            gap_ref: "tantra-agent/docs/gaps/0022",
+                            gap_ref: "tantra-agent/docs/gaps/0026",
                         }
                         .to_string(),
                     )

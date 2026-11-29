@@ -1,22 +1,21 @@
 # HANDOFF — tantra-agent
 
-**Date**: 2026-11-29 · Repo: `tantra-agent` · Branch: `main`
+**Date**: 2026-11-30 · Repo: `tantra-agent` · Branch: `main`
 
-## Latest Batch (2026-11-29): plan 0022, agent side complete
-- **Phase A**:
-  - `a2a7e7a`: `research_calc` delegates to `tantra_core::calculate_position_size` and an injected `FeeSchedulePort`; no f64.
-  - `0c42bd2`: `tantra_agent_core::quant_ports` (`AllocationEnginePort`, `OptionPricingPort`). `tantra-agent-mcp` no longer depends on `tantra-ledger-allocation` or `tantra-market-pricing`. The R1/R4 exceptions are retired.
-  - `bf16af0`: `UnifiedToolCatalog`; read-only chat tools over MCP (`McpServer::with_chat_tools`, `call_tool_in_session`); MCP quant tools mounted in chat (`register_quant_chat_tools`).
-- **Phase B**:
-  - `88fa281`: `DossierSinkPort` + `publish_research_dossier` / `get_research_dossier`.
-  - `f0057a6`: `AgentSpec`, 4 specialists, MCP `prompts/list` / `prompts/get`.
-  - `49f8de7`: UC1–UC3 replay across chat and MCP.
-- **Composition contract for `tantra-runtime` B3** (runtime gap 0041). Gaps 0022/0023 stay open until it lands:
-  - Wire `McpServer::with_allocation_engine` / `with_option_pricing` / `with_dossier_sink` / `with_chat_tools`, and `ResearchCalcTool::with_fee_schedule` (`IndiaFeeSchedule`).
-  - Order: chat registry → `snapshot()` → `McpServer::with_chat_tools` → `Arc` → `register_quant_chat_tools(&mut registry, server)` → host uses `registry.snapshot()`.
-  - Pass the MCP session id to `call_tool_in_session` for caller scoping.
-  - Until then, the allocation, pricing, fee and dossier tools answer "not configured".
-- **Follow-ups**: gap 0024 (per-turn schema disclosure), gap 0025 (`DelegateTool` / `CoordinationMode`).
+## Latest Batch (2026-11-30): plan 0022 implemented (gaps 0022/0023 closed)
+- Agent:
+  - `a2a7e7a` calc → tantra-core sizing + `FeeSchedulePort`.
+  - `0c42bd2` `quant_ports`; R1/R4 exceptions retired.
+  - `bf16af0` `UnifiedToolCatalog` + chat↔MCP bridge.
+  - `88fa281` `DossierSinkPort` + `publish_research_dossier`.
+  - `f0057a6` `AgentSpec`, 4 specialists + MCP prompts.
+  - `49f8de7` UC1–UC3 replay.
+  - `aee953d` `McpServer::handle_message_in_session`.
+- Runtime wiring (runtime plan 0014 B3): `0cb0d2f` real engines + `IndiaFeeSchedule`, `02cad0b` `RuntimeDossierSink`, `e305270` composed `McpServer` + caller-scoped `/api/v2/mcp`.
+- Open follow-ups:
+  - gap 0024: per-turn schema disclosure;
+  - gap 0025: `DelegateTool` / `CoordinationMode`;
+  - gap 0026: `mcp_stdio_server --runtime-url` bridge. Standalone stdio still answers "not configured" for the engines and the dossier store.
 
 ## Phase / Slice Status
 

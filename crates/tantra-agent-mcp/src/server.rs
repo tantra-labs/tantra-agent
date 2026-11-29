@@ -328,7 +328,7 @@ impl McpServer {
     fn dossier_sink(&self) -> Result<&Arc<dyn DossierSinkPort>, McpError> {
         self.dossier_sink.as_ref().ok_or_else(|| {
             McpError::Unavailable(
-                "dossier store not configured; wired by the tantra-runtime composition root (tantra-agent gap 0023)".into(),
+                "dossier store not configured; wired by the tantra-runtime composition root ; a standalone mcp_stdio_server has none (tantra-agent gap 0026)".into(),
             )
         })
     }

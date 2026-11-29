@@ -1741,7 +1741,7 @@ impl DerivativesToolService {
 
         let pricing = self.pricing.as_ref().ok_or_else(|| {
             McpError::Unavailable(
-                "option pricing engine not configured; wired by the tantra-runtime composition root (tantra-agent gap 0022)"
+                "option pricing engine not configured; wired by the tantra-runtime composition root; a standalone mcp_stdio_server has none (tantra-agent gap 0026)"
                     .to_string(),
             )
         })?;
@@ -2685,7 +2685,7 @@ impl AllocationToolService {
     fn engine(&self) -> Result<&Arc<dyn AllocationEnginePort>, McpError> {
         self.engine.as_ref().ok_or_else(|| {
             McpError::Unavailable(
-                "allocation engine not configured; wired by the tantra-runtime composition root (tantra-agent gap 0022)"
+                "allocation engine not configured; wired by the tantra-runtime composition root; a standalone mcp_stdio_server has none (tantra-agent gap 0026)"
                     .to_string(),
             )
         })

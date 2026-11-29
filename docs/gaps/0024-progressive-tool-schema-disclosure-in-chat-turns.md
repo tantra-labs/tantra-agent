@@ -2,7 +2,7 @@
 
 **Status**: open
 **Area**: `tantra-agent-chat` (turn/prompt assembly), `tantra-agent-core` (`UnifiedToolCatalog`) (medium)
-**Plan**: [`0022`](../plans/0022-unified-mcp-acp-autonomous-research-and-dossier-workflow.md) Phase A item 3 follow-up
+**Plan**: `0022` (implemented; see [plans index](../plans/README.md)) Phase A item 3 follow-up
 
 ## What's missing
 

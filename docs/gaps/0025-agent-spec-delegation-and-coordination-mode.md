@@ -2,7 +2,7 @@
 
 **Status**: open
 **Area**: `tantra-agent-chat`, `tantra-agent-acp`, `tantra-runtime` (medium)
-**Plan**: [`0022`](../plans/0022-unified-mcp-acp-autonomous-research-and-dossier-workflow.md) Phase B item 2 follow-up; root design [`0005`](../../../docs/design/0005-agent-orchestration-over-acp.md) §4.3 / P3
+**Plan**: `0022` (implemented; see [plans index](../plans/README.md)) Phase B item 2 follow-up; root design [`0005`](../../../docs/design/0005-agent-orchestration-over-acp.md) §4.3 / P3
 
 ## What's missing
 
