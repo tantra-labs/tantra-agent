@@ -14,8 +14,7 @@
 - Runtime wiring (runtime plan 0014 B3): `0cb0d2f` real engines + `IndiaFeeSchedule`, `02cad0b` `RuntimeDossierSink`, `e305270` composed `McpServer` + caller-scoped `/api/v2/mcp`.
 - Open follow-ups:
   - gap 0024: per-turn schema disclosure;
-  - gap 0025: `DelegateTool` / `CoordinationMode`;
-  - gap 0026: `mcp_stdio_server --runtime-url` bridge. Standalone stdio still answers "not configured" for the engines and the dossier store.
+  - gap 0025: `DelegateTool` / `CoordinationMode`.
 
 ## Phase / Slice Status
 
