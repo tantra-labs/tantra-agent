@@ -14,7 +14,8 @@
 - Runtime wiring (runtime plan 0014 B3): `0cb0d2f` real engines + `IndiaFeeSchedule`, `02cad0b` `RuntimeDossierSink`, `e305270` composed `McpServer` + caller-scoped `/api/v2/mcp`.
 - Open follow-ups:
   - gap 0024: per-turn schema disclosure;
-  - gap 0025: `DelegateTool` / `CoordinationMode`.
+  - gap 0025: `DelegateTool` / `CoordinationMode`;
+  - gap 0027: no production data-ref producer; ref store not session-scoped, no expiry (blocks tantra-runtime gap 0049).
 
 ## Phase / Slice Status
 
