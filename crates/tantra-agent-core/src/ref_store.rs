@@ -75,7 +75,10 @@ impl DataReferenceStore {
 
     /// Rehydrate a previously exported payload by its reference URI.
     ///
-    /// Returns `None` when the reference is unknown or has expired.
+    /// Returns `None` when the reference is unknown.
+    ///
+    /// Entries never expire and are not scoped to a session yet: see
+    /// tantra-agent/docs/gaps/0027-no-session-scoped-data-ref-producer.md.
     pub fn resolve(&self, reference_uri: &str) -> Option<Value> {
         self.inner
             .read()

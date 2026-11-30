@@ -354,6 +354,8 @@ impl McpServer {
             } else {
                 format!("$tantra/ref/{id}")
             };
+            // The store is shared across sessions and nothing in production exports refs
+            // yet: tantra-agent/docs/gaps/0027-no-session-scoped-data-ref-producer.md.
             if self.data_store.resolve(&uri).is_none() {
                 return Err(McpError::UnbackedClaim(format!(
                     "data_ref_id {id} does not resolve in this session"
