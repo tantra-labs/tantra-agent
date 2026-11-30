@@ -12,6 +12,7 @@ pub mod client;
 pub mod error;
 pub mod frontier;
 pub mod library_http;
+pub mod runtime_proxy;
 pub mod server;
 pub mod tools;
 pub mod transport;
@@ -23,6 +24,7 @@ pub use frontier::{
     AgentManifestPaths, ClaudeDesktopConfig, CursorMcpConfig, GeminiMcpConfig, ManifestGenerator,
 };
 pub use library_http::{RUNTIME_ROUTES, RuntimeLibraryClient};
+pub use runtime_proxy::{ProxyError, RuntimeMcpProxy, run_stdio_proxy};
 pub use server::{McpServer, RpcError, RpcMessage};
 pub use tools::{
     AllocationToolService, AnalyticsToolService, AssetWeightResult, DerivativesPricingResult,
