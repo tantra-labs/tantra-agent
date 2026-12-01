@@ -1,6 +1,6 @@
 # 0017 — ACP host: sessions never freed, in-memory store, no caller scoping, divergent system prompt
 
-**Status**: open — caller-binding slice done 2026-12-01 (see below); items 1, 3, 4 and `session/load` remain
+**Status**: open — caller-binding slice and caller-scoped `session/load` done 2026-12-01 (see below); items 1, 3 and 4 remain
 **Filed**: 2026-11-23 — workspace design review (root plan 0021) · **Kind**: design-flaw · **Severity**: medium
 **Plan**: [0021](../plans/0021-design-review-2026-11.md)
 
@@ -29,6 +29,8 @@ Covers item 2 and the "no authenticated caller" bullet; items 1 (beyond per-conn
 - `tantra-agent-acp` gains a `SessionBinder` port (`scope() -> SessionScope`, `async bind(SessionId) -> bool`, `async release(SessionId)`); `serve(host, reader, writer, binder: Option<Arc<dyn SessionBinder>>)`. The stdio binary passes `None` and behaves as today.
 - With a binder, `session/new` mints a `tantra_agent_core::SessionId`, creates it in `host.store` under `binder.scope()` (so the turn's messages persist where `/ws/chat` sessions do), binds it, and uses its UUID as the ACP session id. `session/prompt` passes `Some(session_id)` to `run_turn`, so tools see the session (caller-scoped portfolio tools stop refusing). Every binding is released when the connection ends.
 - `tantra-runtime` (`chat.rs` `acp_ws_handler`, gap 0043 item 7) implements the binder over `SessionCallers` with `chat_scope_name(caller, ?workspace)`, refusing workspaces containing `/` like `/ws/chat`.
+
+- `session/load` (2026-12-01): on bound connections only (`loadSession` is advertised then). The id is reserved under the sessions lock before any I/O; the stored session must be in the binder's scope and not archived (every refusal is the same "session not found"); it is bound, its history restored and its user/assistant text replayed as `session/update` chunks.
 
 **Verification**: test in `crates/tantra-agent-acp/tests/` with a fake client that opens 17 sessions, closing some, and asserts slots are reclaimed; cross-caller session access is rejected; `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `make check`, targeted `cargo test -p tantra-agent-acp --profile prod`, `make prod`.
 

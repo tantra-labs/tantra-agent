@@ -73,6 +73,10 @@ pub async fn serve(
     let h_new = host.clone();
     let s_new = sessions.clone();
     let b_new = binder.clone();
+    let h_load = host.clone();
+    let s_load = sessions.clone();
+    let b_load = binder.clone();
+    let can_load = binder.is_some();
     let h_prompt = host.clone();
     let s_prompt = sessions.clone();
     let s_cancel = sessions.clone();
@@ -88,7 +92,7 @@ pub async fn serve(
                         _cx: ConnectionTo<Client>| {
                 responder.respond(
                     InitializeResponse::new(ProtocolVersion::V1)
-                        .agent_capabilities(AgentCapabilities::new().load_session(false))
+                        .agent_capabilities(AgentCapabilities::new().load_session(can_load))
                         .agent_info(
                             Implementation::new("tantra", env!("CARGO_PKG_VERSION"))
                                 .title("Tantra".to_string()),
@@ -103,6 +107,17 @@ pub async fn serve(
                         responder: Responder<NewSessionResponse>,
                         _cx: ConnectionTo<Client>| {
                 match new_session(&h_new, &s_new, b_new.as_deref(), &req).await {
+                    Ok(resp) => responder.respond(resp),
+                    Err(e) => responder.respond_with_error(e),
+                }
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |req: LoadSessionRequest,
+                        responder: Responder<LoadSessionResponse>,
+                        cx: ConnectionTo<Client>| {
+                match load_session(&h_load, &s_load, b_load.as_deref(), &req, &cx).await {
                     Ok(resp) => responder.respond(resp),
                     Err(e) => responder.respond_with_error(e),
                 }
@@ -233,6 +248,122 @@ async fn new_session(
         },
     );
     Ok(NewSessionResponse::new(SessionId::new(id)).meta(tantra_meta(json!({ "model": model }))))
+}
+
+/// Text of a persisted message for replay: user `content.text`, assistant `content.text`.
+fn replay_update(msg: &PersistedMessage) -> Option<SessionUpdate> {
+    let text = msg.content.get("text")?.as_str()?;
+    if text.is_empty() {
+        return None;
+    }
+    match msg.role.as_str() {
+        "user" => Some(SessionUpdate::UserMessageChunk(text_chunk(
+            text.to_string(),
+        ))),
+        "assistant" => Some(SessionUpdate::AgentMessageChunk(text_chunk(
+            text.to_string(),
+        ))),
+        _ => None,
+    }
+}
+
+async fn load_session(
+    host: &AgentHost,
+    sessions: &Sessions,
+    binder: Option<&dyn SessionBinder>,
+    req: &LoadSessionRequest,
+    cx: &ConnectionTo<Client>,
+) -> Result<LoadSessionResponse, Error> {
+    let binder =
+        binder.ok_or_else(|| invalid("session/load is not supported on this connection"))?;
+    let acp_id = req.session_id.0.to_string();
+    let sid = acp_id
+        .parse::<uuid::Uuid>()
+        .map(tantra_agent_core::SessionId)
+        .map_err(|_| invalid("invalid session id"))?;
+    let limit_reached = || invalid(format!("session limit reached ({})", host.max_sessions));
+    // Reserve the id under the lock before any I/O: a second load of the same id on this
+    // connection is refused here, so it can neither double-bind nor replay the transcript twice.
+    {
+        let mut guard = sessions.lock().await;
+        if guard.contains_key(&acp_id) {
+            return Err(invalid("session already open"));
+        }
+        if guard.len() >= host.max_sessions {
+            return Err(limit_reached());
+        }
+        guard.insert(
+            acp_id.clone(),
+            SessionState {
+                model: String::new(),
+                history: Vec::new(),
+                grants: HashSet::new(),
+                cancel: None,
+                turn: 0,
+                busy: true,
+                bound: None,
+            },
+        );
+    }
+    let unreserve = || async {
+        sessions.lock().await.remove(&acp_id);
+    };
+    // One error for every refusal, so a caller cannot tell a session in another scope (or owned
+    // by another caller) from one that does not exist; store failures are logged, not echoed.
+    let not_found = || invalid("session not found");
+    let store_failed = |e: &dyn std::fmt::Display| {
+        tracing::warn!("acp session/load store error: {e}");
+        Error::new(ErrorCode::InternalError, "session store unavailable")
+    };
+    let info = match host.store.get(sid).await {
+        Ok(Some(info)) if info.profile == binder.scope().profile && !info.archived => info,
+        Ok(_) => {
+            unreserve().await;
+            return Err(not_found());
+        }
+        Err(e) => {
+            unreserve().await;
+            return Err(store_failed(&e));
+        }
+    };
+    if !binder.bind(sid).await {
+        unreserve().await;
+        return Err(not_found());
+    }
+    let history: Vec<PersistedMessage> = match host.store.messages(sid).await {
+        Ok(msgs) => msgs.into_iter().map(|(_, m)| m).collect(),
+        Err(e) => {
+            unreserve().await;
+            binder.release(sid).await;
+            return Err(store_failed(&e));
+        }
+    };
+    let model = if host.catalog.provider(&info.model).is_ok() {
+        info.model.clone()
+    } else {
+        host.catalog.default_model()
+    };
+    for update in history.iter().filter_map(replay_update) {
+        if let Err(e) =
+            cx.send_notification(SessionNotification::new(req.session_id.clone(), update))
+        {
+            tracing::warn!("acp history replay failed: {e}");
+        }
+    }
+    let turn = history.iter().filter(|m| m.role == "user").count() as u64;
+    sessions.lock().await.insert(
+        acp_id,
+        SessionState {
+            model,
+            history,
+            grants: HashSet::new(),
+            cancel: None,
+            turn,
+            busy: false,
+            bound: Some(sid),
+        },
+    );
+    Ok(LoadSessionResponse::new())
 }
 
 async fn prepare_prompt(sessions: &Sessions, req: &PromptRequest) -> Result<Prep, Error> {
