@@ -43,6 +43,6 @@ No cache-hit/cache-miss regression tests exist yet for prompt caching. See
 ## Related
 
 - `tantra-agent-replay` — SHA-256 cassette store, `hash_request` canonical request hashing.
-- `tantra-agent-prompt` — versioned prompt templates, chat base prompts, section renderers.
+- `tantra-agent-core::prompt` — versioned prompt templates, chat base prompts, personas, specialists, section renderers.
 - `tantra-agent-trader-loop` — builds trading-decision system prompt via
   `render_trading_decision_system_prompt`.

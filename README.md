@@ -7,17 +7,15 @@ Autonomous quantitative research, LLM decision reasoning, prompt replay cassette
 ## Architecture & Subcrates
 
 - `tantra-agent` — Multi-step reasoning agent state machine & facade
-- `tantra-agent-core` — Shared AI traits (`LlmProvider`, `PromptBuilder`, `DecisionValidator`), grounding validators
+- `tantra-agent-core` — Shared AI traits (`LlmProvider`, `PromptBuilder`, `DecisionValidator`), grounding validators, and `prompt` (templates, personas, specialists, section renderers)
 - `tantra-agent-llm` — Cloud & local LLM client adapters (Anthropic Claude, OpenAI, Gemini, Ollama)
-- `tantra-agent-prompt` — Versioned prompt templates & context serializers
 - `tantra-agent-replay` — SHA-256 prompt/completion cassette store for deterministic backtest replay
 - `tantra-agent-trader-loop` — Event-driven trader loop wiring LLM reasoning to `tantra-risk`
 - `tantra-agent-research` — Autonomous hypothesis generation & walk-forward research loop
-- `tantra-agent-analytics` — Reasoning attribution, Deflated Sharpe Ratio (DSR), and performance analytics
+- `tantra-agent-analytics` — Reasoning attribution, Deflated Sharpe Ratio (DSR), performance analytics, `forecast` (ARIMA/ETS/Theta/TBATS/GBDT) and `panel` econometrics
 - `tantra-agent-genetic` — StockSharp Odysseus genetic strategy synthesizer & parameter mutator
 - `tantra-agent-mcp` — Model Context Protocol (`rmcp`) server & tool endpoints
-- `tantra-agent-tools` — Typed `AgentTool` registry for screener, depth, and portfolio queries
-- `tantra-agent-plugins` — Extensible plugin manifest & capability discovery
+- `tantra-agent-tools` — Typed `AgentTool` registry for screener, depth, and portfolio queries, plus `plugins` (manifest & capability discovery)
 - `tantra-agent-report` — Embedded Typst / Markdown tearsheet & research report compiler
 
 ## Invariants

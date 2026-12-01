@@ -7,7 +7,7 @@ Documents `tantra-agent-trader-loop/` and `tantra-agent-research/`.
 Async trader loop per strategy instance. Coordinates the closed-grammar decision loop:
 
 ```
-build prompt (tantra-agent-prompt) → call LlmProvider → parse via DecisionParser
+build prompt (tantra_agent_core::prompt) → call LlmProvider → parse via DecisionParser
 → validate (universe, qty, price, algo_id, price band, collar) → RiskEngine gate
 ```
 

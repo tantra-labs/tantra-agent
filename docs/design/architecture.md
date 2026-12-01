@@ -20,12 +20,11 @@ Per Design Doc 0001, `tantra-agent` strictly enforces inverted dependencies. Rul
 * **R4**: No `tantra-agent-*` crate may depend on `tantra-ledger` except `tantra-agent-chat-tools` (types only). Portfolio optimization is injected through `tantra_agent_core::quant_ports::AllocationEnginePort` (gap 0022; the 2026-11-14 `tantra-ledger-allocation` exception is retired).
 * **R5**: External consumers/adapters depend on minimal core traits (`tantra-agent-core::ports`).
 
-## 3. Sub-Crate Topology (17 Crates)
+## 3. Sub-Crate Topology (14 Crates)
 
 | Sub-Crate | Responsibility |
 | :--- | :--- |
-| `tantra-agent-core` | Shared AI traits (`LlmProvider`), closed decision grammar (`DecisionParser`), prompt assembly & hashing (`PromptAssembly`), storage ports (`SessionStore`, `MemoryStore`), shared tool contracts (`ToolSpec`, `ToolCall`, `ToolOutput`, `ToolError`), `TantraResultEnvelope`, `DataReferenceStore`, job scheduler (`jobs/`), and memory engine (`memory/`). |
-| `tantra-agent-prompt` | Versioned prompt templates, persona system prompts, chat base prompts, and memory section renderers. |
+| `tantra-agent-core` | Shared AI traits (`LlmProvider`), closed decision grammar (`DecisionParser`), prompt assembly & hashing (`PromptAssembly`), storage ports (`SessionStore`, `MemoryStore`), shared tool contracts (`ToolSpec`, `ToolCall`, `ToolOutput`, `ToolError`), `TantraResultEnvelope`, `DataReferenceStore`, job scheduler (`jobs/`), memory engine (`memory/`), and `prompt/` (versioned templates, persona system prompts, specialist `AgentSpec`s, chat base prompts, memory section renderers). |
 | `tantra-agent-replay` | Content-addressed SHA-256 prompt/completion cassette archive, deterministic offline replayer, canonical `hash_request`, and audit trail (`LlmAuditRecord`). |
 | `tantra-agent-llm` | Cloud & local LLM providers: OpenAI-compatible (`OpenAiCompatibleProvider`), local GGUF via Candle (`CandleGgufProvider`), `ScriptedFakeLlm` for tests; streaming interface (`LlmProvider::chat_stream`); `FreeTierPolicy` guardrail. |
 | `tantra-agent` | Multi-step reasoning agent state machine, closed `DecisionParser`, prompt audit logger, and `PromptReplayer`. |
@@ -33,14 +32,11 @@ Per Design Doc 0001, `tantra-agent` strictly enforces inverted dependencies. Rul
 | `tantra-agent-chat-tools` | Conversational read-only tools + domain read ports: `MarketReader`, `PortfolioReader`, `ContentReader`, `AlertReader`/`AlertWriter`, `SnapshotSource`, `StrategyRunner`. Lifts pure `AgentTool`s via `PureToolAdapter`. |
 | `tantra-agent-trader-loop` | Event-driven AI trader loop connecting `LlmProvider` → `DecisionParser` → `tantra_risk::RiskEngine`. |
 | `tantra-agent-research` | Autonomous hypothesis generation, strategy verification (`verify/`), and walk-forward experiment loop. |
-| `tantra-agent-analytics` | Performance attribution, Deflated Sharpe Ratio (DSR), PBO, regime classification, walk-forward, cointegration, Monte Carlo, cost stress, round-trip & trade stats. |
+| `tantra-agent-analytics` | Performance attribution, Deflated Sharpe Ratio (DSR), PBO, regime classification, walk-forward, cointegration, Monte Carlo, cost stress, round-trip & trade stats; `forecast` (ARIMA, ETS, Theta, simplified TBATS, gradient-boosted trees; backs the MCP `tantra_forecast_series` tool) and `panel` (fixed/random effects, Fama-MacBeth, GMM/2SLS, GRS asset-pricing test). |
 | `tantra-agent-genetic` | StockSharp Odysseus-style genetic programming & rule-tree strategy synthesizer. |
 | `tantra-agent-mcp` | Model Context Protocol (`rmcp`) JSON-RPC 2.0 server over **Stdio and SSE** transports exposing quantitative tools to external AI clients, plus gateway discovery (`tantra_search_tools`, `tantra_describe_tool`, `tantra_read_result`). |
-| `tantra-agent-tools` | Typed, pure (zero-I/O) `AgentTool` registry: screener query, regime check, risk inspection. Lifted into chat via `PureToolAdapter`. |
-| `tantra-agent-plugins` | Extensible plugin manifest (`PluginManifest`) and capability loader for custom research skills. |
+| `tantra-agent-tools` | Typed, pure (zero-I/O) `AgentTool` registry: screener query, regime check, risk inspection. Lifted into chat via `PureToolAdapter`. Also hosts `plugins` (`PluginManifest`, `PluginRegistry`) for custom research skills. |
 | `tantra-agent-report` | Embedded Typst / Markdown quantitative research tearsheet (`TearsheetReport`) & LLM narrative narration (`narrate`, `llm` feature). |
-| `tantra-agent-forecast` | Deterministic time-series forecasting: ARIMA, ETS (SES/Holt/Holt-Winters), Theta, simplified TBATS, and gradient-boosted trees over lag features. Backs the MCP `tantra_forecast_series` tool. |
-| `tantra-agent-panel` | Research-grade panel econometrics: fixed/random effects, Fama-MacBeth two-pass regression, GMM/2SLS, and GRS factor asset-pricing test. |
 
 ## 4. Pure vs. Async Tooling Model
 

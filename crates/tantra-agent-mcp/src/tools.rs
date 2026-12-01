@@ -27,6 +27,7 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use tantra_agent_analytics::forecast::{ForecastConfig, ForecastModel, fit_and_forecast};
 use tantra_agent_core::indicators::{
     IndicatorCatalog as CoreIndicatorCatalog, IndicatorInvocation, StrategySpec as CoreStrategySpec,
 };
@@ -35,7 +36,6 @@ use tantra_agent_core::quant_ports::{
     OptionPricingParams, OptionPricingPort, QuantPortError, WeightBound,
 };
 use tantra_agent_core::{DisplayBlock, MetricItem, TantraResultEnvelope};
-use tantra_agent_forecast::{ForecastConfig, ForecastModel, fit_and_forecast};
 use tantra_agent_replay::{DecisionAuditEntry, RiskOutcome};
 use tantra_core::Decision;
 use tantra_core::{Exchange, InstrumentId, OptionType, Price, QuantSeries};
@@ -1479,7 +1479,7 @@ pub fn explain_audit_entry(entry: &DecisionAuditEntry) -> serde_json::Value {
     })
 }
 
-/// Time-series forecast service wrapping `tantra-agent-forecast` (0003 Phase 1).
+/// Time-series forecast service wrapping `tantra_agent_analytics::forecast` (0003 Phase 1).
 pub struct ForecastService;
 
 impl Default for ForecastService {

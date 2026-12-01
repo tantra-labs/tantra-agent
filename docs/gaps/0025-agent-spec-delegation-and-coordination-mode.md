@@ -6,7 +6,7 @@
 
 ## What's missing
 
-Plan 0022 B2 added `tantra_agent_core::AgentSpec` and four specialists in `tantra-agent-prompt`: `portfolio_auditor`, `capital_allocator`, `options_suitability_analyst` and `sip_swing_planner`. They are used in two ways today: as MCP `prompts/get` text, and as a chat `base_prompt`. Nothing yet:
+Plan 0022 B2 added `tantra_agent_core::AgentSpec` and four specialists in `tantra-agent-prompt` (now `tantra_agent_core::prompt::specialists`): `portfolio_auditor`, `capital_allocator`, `options_suitability_analyst` and `sip_swing_planner`. They are used in two ways today: as MCP `prompts/get` text, and as a chat `base_prompt`. Nothing yet:
 
 - runs a specialist as a nested, budgeted turn (`DelegateTool`, one per spec);
 - merges specialists inline (`CoordinationMode::{Delegate, Inline}`, chosen per model in `tantra.jsonc`);

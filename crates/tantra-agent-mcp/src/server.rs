@@ -714,7 +714,7 @@ impl McpServer {
                 }
             }
             "prompts/list" => {
-                let prompts: Vec<serde_json::Value> = tantra_agent_prompt::specialist_specs()
+                let prompts: Vec<serde_json::Value> = tantra_agent_core::prompt::specialist_specs()
                     .into_iter()
                     .filter_map(|s| s.prompt)
                     .map(|p| {
@@ -737,7 +737,7 @@ impl McpServer {
             }
             "prompts/get" => {
                 let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                let Some((spec, prompt)) = tantra_agent_prompt::prompt_by_name(name) else {
+                let Some((spec, prompt)) = tantra_agent_core::prompt::prompt_by_name(name) else {
                     return RpcMessage::Response {
                         id,
                         result: None,
@@ -751,7 +751,7 @@ impl McpServer {
                         args.insert(k.clone(), val);
                     }
                 }
-                match tantra_agent_prompt::render_prompt(&prompt, &args) {
+                match tantra_agent_core::prompt::render_prompt(&prompt, &args) {
                     Ok(text) => RpcMessage::Response {
                         id,
                         result: Some(json!({

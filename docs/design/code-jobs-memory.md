@@ -56,4 +56,4 @@ schedules and monitors agent jobs through `tantra-runtime`'s actor pipeline
 
 - `tantra-agent-core::tool` — `ToolSpec`, `ToolCall`, `ToolOutput`, `ToolError` (shared tool
   contracts).
-- `tantra-agent-prompt` — prompt templates & section renderers (recall rendering planned).
+- `tantra-agent-core::prompt` — prompt templates & section renderers (recall rendering planned).

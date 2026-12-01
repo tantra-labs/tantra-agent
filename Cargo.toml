@@ -4,7 +4,6 @@ members = [
   "crates/tantra-agent",
   "crates/tantra-agent-core",
   "crates/tantra-agent-llm",
-  "crates/tantra-agent-prompt",
   "crates/tantra-agent-replay",
   "crates/tantra-agent-trader-loop",
   "crates/tantra-agent-research",
@@ -12,12 +11,9 @@ members = [
   "crates/tantra-agent-genetic",
   "crates/tantra-agent-mcp",
   "crates/tantra-agent-tools",
-  "crates/tantra-agent-plugins",
   "crates/tantra-agent-report",
   "crates/tantra-agent-chat",
   "crates/tantra-agent-chat-tools",
-  "crates/tantra-agent-forecast",
-  "crates/tantra-agent-panel",
   "crates/tantra-agent-acp",
 ]
 
@@ -34,7 +30,6 @@ tokio-tungstenite = { version = "0.24", default-features = false, features = ["c
 tantra-agent = { path = "crates/tantra-agent" }
 tantra-agent-core = { path = "crates/tantra-agent-core" }
 tantra-agent-llm = { path = "crates/tantra-agent-llm" }
-tantra-agent-prompt = { path = "crates/tantra-agent-prompt" }
 tantra-agent-replay = { path = "crates/tantra-agent-replay" }
 tantra-agent-trader-loop = { path = "crates/tantra-agent-trader-loop" }
 tantra-agent-research = { path = "crates/tantra-agent-research" }
@@ -42,12 +37,9 @@ tantra-agent-analytics = { path = "crates/tantra-agent-analytics" }
 tantra-agent-genetic = { path = "crates/tantra-agent-genetic" }
 tantra-agent-mcp = { path = "crates/tantra-agent-mcp" }
 tantra-agent-tools = { path = "crates/tantra-agent-tools" }
-tantra-agent-plugins = { path = "crates/tantra-agent-plugins" }
 tantra-agent-report = { path = "crates/tantra-agent-report" }
 tantra-agent-chat = { path = "crates/tantra-agent-chat" }
 tantra-agent-chat-tools = { path = "crates/tantra-agent-chat-tools" }
-tantra-agent-forecast = { path = "crates/tantra-agent-forecast" }
-tantra-agent-panel = { path = "crates/tantra-agent-panel" }
 tantra-agent-acp = { path = "crates/tantra-agent-acp" }
 tantra-core = { path = "../tantra-core" }
 tantra-risk = { path = "../tantra-risk" }

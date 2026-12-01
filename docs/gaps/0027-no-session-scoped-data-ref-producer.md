@@ -9,7 +9,7 @@
 1. **No producer.** `DataReferenceStore::export` is called only from tests and from its own
    `FromIterator` impl. No production tool writes a ref. Yet the `publish_research_dossier` tool
    text ("data_ref_ids must resolve in this MCP session (tantra_read_result refs)") and
-   `tantra-agent-prompt` `specialists.rs` both tell the model to cite `tantra_read_result` ref ids.
+   `tantra_agent_core::prompt` `specialists.rs` both tell the model to cite `tantra_read_result` ref ids.
    In production, any dossier that cites `data_ref_ids` is therefore refused as `UnbackedClaim`.
 2. **Not session-scoped.** The store is one `Arc<RwLock<HashMap<uri, RefEntry>>>` per `McpServer`.
    The runtime composes a single `McpServer` for `/api/v2/mcp` and for chat quant tools

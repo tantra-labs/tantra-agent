@@ -28,7 +28,7 @@ pub struct McpServer {
 | `evaluate_metrics` | Sharpe, Sortino, Max Drawdown, Win Rate, OTR, DSR, PBO |
 | `optimize_strategy` | Genetic or Bayesian parameter sweep |
 | `explain_decision` | Exact prompt, market context, risk check for a historical trade decision |
-| `tantra_forecast_series` | Time-series forecast (Theta, ETS, ARIMA, TBATS, gradient boost) via `tantra-agent-forecast` |
+| `tantra_forecast_series` | Time-series forecast (Theta, ETS, ARIMA, TBATS, gradient boost) via `tantra_agent_analytics::forecast` |
 | `tantra_search_tools` | Gateway discovery: search tool catalogue by category/keyword |
 | `tantra_describe_tool` | Gateway discovery: describe one tool's schema & parameters |
 | `tantra_read_result` | Gateway discovery: resolve a `$tantra/ref/<uuid>` result |
@@ -62,6 +62,6 @@ tracked by gap 0004 (`docs/gaps/0004-mcp-stdio-client-bridge.md`).
 - `tantra-agent-core::result` — `TantraResultEnvelope`, `DisplayBlock`.
 - `tantra-agent-core::ref_store` — `DataReferenceStore` for large series.
 - `tantra-agent-core::indicators` — `IndicatorCatalog` (approved indicators).
-- `tantra-agent-forecast` — forecast models backing the `tantra_forecast_series` tool.
+- `tantra-agent-analytics` (`forecast` module) — forecast models backing the `tantra_forecast_series` tool.
 - `docs/plans/0007-comprehensive-mcp-ecosystem-and-agent-implementation-guide.md` — master
   MCP ecosystem expansion guide.

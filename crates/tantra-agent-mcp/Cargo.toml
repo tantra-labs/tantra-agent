@@ -19,12 +19,10 @@ tracing.workspace = true
 tantra-core.workspace = true
 tantra-risk.workspace = true
 tantra-agent-core = { path = "../tantra-agent-core" }
-tantra-agent-prompt = { path = "../tantra-agent-prompt" }
 tantra-agent-chat = { path = "../tantra-agent-chat" }
 tantra-agent-replay = { path = "../tantra-agent-replay" }
 tantra-agent-analytics = { path = "../tantra-agent-analytics" }
 tantra-agent-llm = { path = "../tantra-agent-llm" }
-tantra-agent-forecast = { path = "../tantra-agent-forecast" }
 uuid.workspace = true
 bytes = "1.4"
 reqwest.workspace = true

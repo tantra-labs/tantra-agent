@@ -6,14 +6,14 @@ use std::time::Duration;
 use chrono::Utc;
 use tokio::sync::mpsc;
 
+use tantra_agent_core::prompt::{
+    DEFAULT_CHAT_BASE_PROMPT, format_day_date_prefix, render_memory_profile_section,
+};
 use tantra_agent_core::{
     MemoryStore, Placement, ProfileBudget, PromptSection, RefReader, SessionScope, SessionStore,
     StoreError, default_assemble,
 };
 use tantra_agent_llm::LlmProvider;
-use tantra_agent_prompt::{
-    DEFAULT_CHAT_BASE_PROMPT, format_day_date_prefix, render_memory_profile_section,
-};
 
 use crate::error::ChatError;
 use crate::event::SessionEvent;

@@ -8,6 +8,8 @@
 //!
 //! Tools are also exposed to conversational chat through `tantra_agent_chat_tools::PureToolAdapter`.
 
+pub mod plugins;
+
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 

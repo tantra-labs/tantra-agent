@@ -13,7 +13,6 @@ test-util = []
 tantra-agent-core = { workspace = true }
 tantra-agent-llm = { workspace = true }
 tantra-agent-replay = { workspace = true }
-tantra-agent-prompt = { workspace = true }
 tokio = { workspace = true, features = ["sync", "time", "rt", "macros"] }
 serde = { workspace = true }
 serde_json = { workspace = true }

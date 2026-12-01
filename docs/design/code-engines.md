@@ -1,7 +1,7 @@
 # `tantra-agent` — Analytics, Genetic, Forecast, Panel & Report Reference
 
-Documents `tantra-agent-analytics/`, `tantra-agent-genetic/`, `tantra-agent-forecast/`,
-`tantra-agent-panel/`, and `tantra-agent-report/`.
+Documents `tantra-agent-analytics/` (including its `forecast` and `panel` modules),
+`tantra-agent-genetic/`, and `tantra-agent-report/`.
 
 ## `tantra-agent-analytics`
 
@@ -29,14 +29,14 @@ StockSharp Odysseus-style genetic programming & rule-tree strategy synthesizer &
 parameter mutator. Modules: `ast` (rule-tree AST), `genetic` (GA engine), `regime`,
 `synthesizer`.
 
-## `tantra-agent-forecast`
+## `tantra-agent-analytics::forecast`
 
-Deterministic time-series forecasting. Modules: `arima`, `ets`, `features`,
+Deterministic time-series forecasting (`src/forecast/`). Submodules: `arima`, `ets`, `features`,
 `gradient_boost`, `linalg`, `tbats`, `theta`. Backs the MCP `tantra_forecast_series` tool.
 
-## `tantra-agent-panel`
+## `tantra-agent-analytics::panel`
 
-Econometric panel models. Modules: `asset_pricing`, `fama_macbeth` (2-pass regression),
+Econometric panel models (`src/panel/`). Submodules: `asset_pricing`, `fama_macbeth` (2-pass regression),
 `fixed_effects`, `gmm`, `matrix`, `random_effects`.
 
 ## `tantra-agent-report`

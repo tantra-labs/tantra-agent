@@ -7,7 +7,7 @@
 ## What's stubbed or hardcoded
 
 - `crates/tantra-agent-acp/src/agent.rs:42,163-185`: sessions live in `Arc<Mutex<HashMap>>`. `max_sessions` is enforced on `session/new`, but there is no `.remove`, no close and no idle TTL. After 16 (`crates/tantra-agent-acp/src/bin/tantra-acp.rs:65`) `session/new` calls the host refuses everyone until restart.
-- `crates/tantra-agent-acp/src/bin/tantra-acp.rs:60-66`: `InMemorySessionStore`, a one-line hard-coded `SYSTEM_PROMPT` (not the `tantra-agent-prompt` personas) and `create_strategy_tools(None)` (stub runner). History lives in `SessionState` and is lost on restart.
+- `crates/tantra-agent-acp/src/bin/tantra-acp.rs:60-66`: `InMemorySessionStore`, a one-line hard-coded `SYSTEM_PROMPT` (not the `tantra_agent_core::prompt` personas) and `create_strategy_tools(None)` (stub runner). History lives in `SessionState` and is lost on restart.
 - `crates/tantra-agent-acp/src/agent.rs:188-206`: no authenticated caller; any peer on the connection can drive any session id. `grants` (`allow_always`) are persisted in the session map without audit.
 - `tantra-runtime/crates/tantra-runtime-api-rest/Cargo.toml:27` embeds this host, so the same limits apply server-side.
 
@@ -19,7 +19,7 @@ A slot leak is a trivial denial of service. In-memory history is not restart-saf
 
 1. Handle `session/close`, add an idle-TTL sweeper task and a `Drop` guard on connection end.
 2. Give `AgentHost` a `SessionStore` backed by runtime persistence (`tantra-runtime-persistence/src/sessions.rs` already exists), keyed by `(caller_id, session_id)`.
-3. Build the system prompt from `tantra-agent-prompt`.
+3. Build the system prompt from `tantra_agent_core::prompt`.
 4. Audit `allow_always` grants (who granted which tool, when).
 
 **Verification**: test in `crates/tantra-agent-acp/tests/` with a fake client that opens 17 sessions, closing some, and asserts slots are reclaimed; cross-caller session access is rejected; `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `make check`, targeted `cargo test -p tantra-agent-acp --profile prod`, `make prod`.

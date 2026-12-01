@@ -277,7 +277,7 @@ async fn run_chat(uc: UseCaseKind) -> (Vec<(Option<SessionId>, ResearchDossier)>
     .collect();
     let cfg = ChatConfig {
         permission_policy: PermissionPolicy::NonInteractive { allow },
-        base_prompt: tantra_agent_prompt::specialist_by_id(specialist_id(uc))
+        base_prompt: tantra_agent_core::prompt::specialist_by_id(specialist_id(uc))
             .expect("specialist")
             .system_prompt
             .clone(),
@@ -373,7 +373,7 @@ async fn chat_path_publishes_dossier_per_use_case() {
         assert!(published[0].0.is_some(), "chat path must carry a session");
         // Tool specs always mention publish_research_dossier, so check the specialist's own
         // role sentence and the shared protocol header instead.
-        let spec = tantra_agent_prompt::specialist_by_id(specialist_id(uc)).expect("spec");
+        let spec = tantra_agent_core::prompt::specialist_by_id(specialist_id(uc)).expect("spec");
         let role = spec.system_prompt.split('.').next().unwrap_or_default();
         assert!(
             first_req.contains(role) && first_req.contains("7-stage verifiable protocol"),

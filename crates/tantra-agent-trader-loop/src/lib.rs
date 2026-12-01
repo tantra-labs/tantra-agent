@@ -1,7 +1,7 @@
 //! Async trader loop per strategy instance.
 //!
 //! Coordinates the closed-grammar decision loop: builds a trading-decision
-//! prompt via [`tantra_agent_prompt`], calls the configured [`LlmProvider`],
+//! prompt via [`tantra_agent_core::prompt`], calls the configured [`LlmProvider`],
 //! and pushes the raw response through [`DecisionParser`]'s validation before
 //! the pre-trade [`tantra_risk::RiskEngine`] gate (the parser's validation step
 //! is always wired in — nothing bypasses straight to the risk gate).
@@ -14,9 +14,9 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
+use tantra_agent_core::prompt::render_trading_decision_system_prompt;
 use tantra_agent_core::{DecisionError, DecisionParser};
 use tantra_agent_llm::{LlmError, LlmProvider};
-use tantra_agent_prompt::render_trading_decision_system_prompt;
 use tantra_agent_replay::{DecisionAuditWriter, LlmAuditRecord, ReplayError, RiskOutcome};
 use tantra_core::{Decision, Price, PriceBand};
 use tantra_risk::{RiskEngine, RiskLimits, RiskRefusal};
