@@ -22,6 +22,14 @@ A slot leak is a trivial denial of service. In-memory history is not restart-saf
 3. Build the system prompt from `tantra_agent_core::prompt`.
 4. Audit `allow_always` grants (who granted which tool, when).
 
+### Caller-binding slice (decided 2026-12-01, root plan 0024 Phase 4 / `tantra-ui-web` gap 0089)
+
+Covers item 2 and the "no authenticated caller" bullet; items 1 (beyond per-connection cleanup), 3 and 4 stay open.
+
+- `tantra-agent-acp` gains a `SessionBinder` port (`scope() -> SessionScope`, `async bind(SessionId) -> bool`, `async release(SessionId)`); `serve(host, reader, writer, binder: Option<Arc<dyn SessionBinder>>)`. The stdio binary passes `None` and behaves as today.
+- With a binder, `session/new` mints a `tantra_agent_core::SessionId`, creates it in `host.store` under `binder.scope()` (so the turn's messages persist where `/ws/chat` sessions do), binds it, and uses its UUID as the ACP session id. `session/prompt` passes `Some(session_id)` to `run_turn`, so tools see the session (caller-scoped portfolio tools stop refusing). Every binding is released when the connection ends.
+- `tantra-runtime` (`chat.rs` `acp_ws_handler`, gap 0043 item 7) implements the binder over `SessionCallers` with `chat_scope_name(caller, ?workspace)`, refusing workspaces containing `/` like `/ws/chat`.
+
 **Verification**: test in `crates/tantra-agent-acp/tests/` with a fake client that opens 17 sessions, closing some, and asserts slots are reclaimed; cross-caller session access is rejected; `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `make check`, targeted `cargo test -p tantra-agent-acp --profile prod`, `make prod`.
 
 ## Related
