@@ -21,6 +21,7 @@ Per workspace rule `.agents/rules/gap-tracking.md`:
 | [0024](0024-progressive-tool-schema-disclosure-in-chat-turns.md) | Chat turns still send every tool schema; two-tier discovery is advisory only | `tantra-agent-chat`, `tantra-agent-core` (medium; plan `0022` A3 follow-up) |
 | [0025](0025-agent-spec-delegation-and-coordination-mode.md) | `AgentSpec` specialists are prompts only: no `DelegateTool` / `CoordinationMode` / allowlist enforcement | `tantra-agent-chat`, `tantra-agent-acp`, `tantra-runtime` (medium; plan `0022` B2 follow-up, design 0005 P3) |
 | [0027](0027-no-session-scoped-data-ref-producer.md) | No production producer of data refs (`tantra_read_result` refs are promised but never exported); `DataReferenceStore` is shared across sessions/callers and never expires (high; blocks tantra-runtime gap 0049) | `tantra-agent-core` `ref_store.rs`, `tantra-agent-mcp` `server.rs` |
+| [0028](0028-acp-prompt-images-and-tool-io.md) | ACP `session/prompt` drops image blocks; tool updates carry no `rawInput`/`rawOutput` (medium; consumer `tantra-ui-web` gap 0089) | `tantra-agent-acp` `agent.rs` |
 
 ## Closed Gaps
 
