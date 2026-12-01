@@ -12,7 +12,7 @@
 //!
 //! Scope boundary: this module forecasts *raw series* — prices, volumes, macro
 //! indicators — not strategy rules (`tantra-agent-genetic`) and not strategy
-//! parameters (`tantra-runtime-enhancer`). A forecast produced here may feed
+//! parameters (`tantra-runtime-backtest::enhancer`). A forecast produced here may feed
 //! either of those as an input signal, but this module has no dependency on
 //! either.
 //!

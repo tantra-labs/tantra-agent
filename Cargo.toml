@@ -62,10 +62,8 @@ tantra-exec-upstox = { path = "../tantra-exec/crates/tantra-exec-upstox" }
 tantra-exec-angelone = { path = "../tantra-exec/crates/tantra-exec-angelone" }
 tantra-runtime-strategy = { path = "../tantra-runtime/crates/tantra-runtime-strategy" }
 tantra-runtime-backtest = { path = "../tantra-runtime/crates/tantra-runtime-backtest" }
-tantra-runtime-config = { path = "../tantra-runtime/crates/tantra-runtime-config" }
 tantra-runtime-testing = { path = "../tantra-runtime/crates/tantra-runtime-testing" }
 tantra-runtime-persistence = { path = "../tantra-runtime/crates/tantra-runtime-persistence" }
-tantra-runtime-enhancer = { path = "../tantra-runtime/crates/tantra-runtime-enhancer" }
 tantra-runtime-actors = { path = "../tantra-runtime/crates/tantra-runtime-actors" }
 tantra-runtime-jobs = { path = "../tantra-runtime/crates/tantra-runtime-jobs" }
 tantra-runtime-api = { path = "../tantra-runtime/crates/tantra-runtime-api" }
