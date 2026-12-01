@@ -359,7 +359,7 @@ pub async fn connect_embedded(
     let (a_r, a_w) = tokio::io::split(a_io);
     let (c_r, c_w) = tokio::io::split(c_io);
     tokio::spawn(async move {
-        if let Err(e) = serve(host, a_r, a_w).await {
+        if let Err(e) = serve(host, a_r, a_w, None).await {
             tracing::debug!("embedded acp agent ended: {e}");
         }
     });

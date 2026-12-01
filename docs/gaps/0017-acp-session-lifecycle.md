@@ -1,6 +1,6 @@
 # 0017 — ACP host: sessions never freed, in-memory store, no caller scoping, divergent system prompt
 
-**Status**: open
+**Status**: open — caller-binding slice done 2026-12-01 (see below); items 1, 3, 4 and `session/load` remain
 **Filed**: 2026-11-23 — workspace design review (root plan 0021) · **Kind**: design-flaw · **Severity**: medium
 **Plan**: [0021](../plans/0021-design-review-2026-11.md)
 
@@ -22,7 +22,7 @@ A slot leak is a trivial denial of service. In-memory history is not restart-saf
 3. Build the system prompt from `tantra_agent_core::prompt`.
 4. Audit `allow_always` grants (who granted which tool, when).
 
-### Caller-binding slice (decided 2026-12-01, root plan 0024 Phase 4 / `tantra-ui-web` gap 0089)
+### Caller-binding slice (decided 2026-12-01, root plan 0024 Phase 4 / `tantra-ui-web` gap 0089) — done 2026-12-01
 
 Covers item 2 and the "no authenticated caller" bullet; items 1 (beyond per-connection cleanup), 3 and 4 stay open.
 

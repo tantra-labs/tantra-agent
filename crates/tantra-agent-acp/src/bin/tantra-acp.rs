@@ -63,6 +63,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         turn_config: TurnConfig::default(),
         max_sessions: 16,
     });
-    serve(host, tokio::io::stdin(), tokio::io::stdout()).await?;
+    serve(host, tokio::io::stdin(), tokio::io::stdout(), None).await?;
     Ok(())
 }

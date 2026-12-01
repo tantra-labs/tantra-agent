@@ -12,10 +12,11 @@ use tantra_agent_chat::{
     CancellationToken, ChatError, PermissionDecision, SessionEvent, ToolOutcome, ToolSet,
     TurnConfig, TurnId, TurnOutcome, run_turn,
 };
-use tantra_agent_core::{PersistedMessage, SessionStore};
+use tantra_agent_core::{NewSession, PersistedMessage, SessionStore};
 use tokio::sync::{Mutex, mpsc};
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
+use crate::binder::SessionBinder;
 use crate::catalog::ModelCatalog;
 use crate::error::AcpError;
 use crate::meta::{read_tantra, tantra_meta};
@@ -37,6 +38,7 @@ struct SessionState {
     cancel: Option<CancellationToken>,
     turn: u64,
     busy: bool,
+    bound: Option<tantra_agent_core::SessionId>,
 }
 
 type Sessions = Arc<Mutex<HashMap<String, SessionState>>>;
@@ -47,6 +49,7 @@ struct Prep {
     grants: HashSet<String>,
     turn: u64,
     token: CancellationToken,
+    bound: Option<tantra_agent_core::SessionId>,
 }
 
 fn invalid(msg: impl Into<String>) -> Error {
@@ -62,12 +65,14 @@ pub async fn serve(
     host: Arc<AgentHost>,
     reader: impl tokio::io::AsyncRead + Send + Unpin + 'static,
     writer: impl tokio::io::AsyncWrite + Send + Unpin + 'static,
+    binder: Option<Arc<dyn SessionBinder>>,
 ) -> Result<(), AcpError> {
     let sessions: Sessions = Arc::new(Mutex::new(HashMap::new()));
 
     let h_init = host.clone();
     let h_new = host.clone();
     let s_new = sessions.clone();
+    let b_new = binder.clone();
     let h_prompt = host.clone();
     let s_prompt = sessions.clone();
     let s_cancel = sessions.clone();
@@ -97,7 +102,7 @@ pub async fn serve(
             async move |req: NewSessionRequest,
                         responder: Responder<NewSessionResponse>,
                         _cx: ConnectionTo<Client>| {
-                match new_session(&h_new, &s_new, &req).await {
+                match new_session(&h_new, &s_new, b_new.as_deref(), &req).await {
                     Ok(resp) => responder.respond(resp),
                     Err(e) => responder.respond_with_error(e),
                 }
@@ -144,15 +149,26 @@ pub async fn serve(
             agent_client_protocol::on_receive_request!(),
         );
 
-    agent
+    let result = agent
         .connect_to(ByteStreams::new(writer.compat_write(), reader.compat()))
-        .await?;
+        .await;
+    // Connection closed (any outcome): release every caller binding made for it.
+    if let Some(binder) = &binder {
+        let drained: Vec<_> = sessions.lock().await.drain().collect();
+        for (_, st) in drained {
+            if let Some(sid) = st.bound {
+                binder.release(sid).await;
+            }
+        }
+    }
+    result?;
     Ok(())
 }
 
 async fn new_session(
     host: &AgentHost,
     sessions: &Sessions,
+    binder: Option<&dyn SessionBinder>,
     req: &NewSessionRequest,
 ) -> Result<NewSessionResponse, Error> {
     let model = read_tantra(&req.meta)
@@ -163,14 +179,47 @@ async fn new_session(
     host.catalog
         .provider(&model)
         .map_err(|_| invalid(format!("unknown model: {model}")))?;
+    let limit_reached = || invalid(format!("session limit reached ({})", host.max_sessions));
+    // Check the limit, then do the store and binder I/O without holding the sessions lock, so
+    // prompts and cancels on this connection are not stalled behind it.
+    if sessions.lock().await.len() >= host.max_sessions {
+        return Err(limit_reached());
+    }
+    let (id, bound) = match binder {
+        None => (format!("tantra-{}", uuid::Uuid::new_v4()), None),
+        Some(b) => {
+            let sid = tantra_agent_core::SessionId::new();
+            // Bind before creating the store row, so a refused bind leaves no orphan row.
+            if !b.bind(sid).await {
+                return Err(invalid("session could not be bound to the caller"));
+            }
+            let scope = b.scope();
+            let created = host
+                .store
+                .create(NewSession {
+                    id: sid,
+                    profile: scope.profile,
+                    mode: scope.mode,
+                    provider: model.clone(),
+                    model: model.clone(),
+                    title: None,
+                })
+                .await;
+            if let Err(e) = created {
+                b.release(sid).await;
+                return Err(Error::new(ErrorCode::InternalError, e.to_string()));
+            }
+            (sid.0.to_string(), Some(sid))
+        }
+    };
     let mut guard = sessions.lock().await;
     if guard.len() >= host.max_sessions {
-        return Err(invalid(format!(
-            "session limit reached ({})",
-            host.max_sessions
-        )));
+        drop(guard);
+        if let (Some(b), Some(sid)) = (binder, bound) {
+            b.release(sid).await;
+        }
+        return Err(limit_reached());
     }
-    let id = format!("tantra-{}", uuid::Uuid::new_v4());
     guard.insert(
         id.clone(),
         SessionState {
@@ -180,6 +229,7 @@ async fn new_session(
             cancel: None,
             turn: 0,
             busy: false,
+            bound,
         },
     );
     Ok(NewSessionResponse::new(SessionId::new(id)).meta(tantra_meta(json!({ "model": model }))))
@@ -203,6 +253,7 @@ async fn prepare_prompt(sessions: &Sessions, req: &PromptRequest) -> Result<Prep
         grants: st.grants.clone(),
         turn: st.turn,
         token,
+        bound: st.bound,
     })
 }
 
@@ -248,7 +299,7 @@ async fn run_prompt(
 
     let (tx, mut rx) = mpsc::channel::<SessionEvent>(256);
     let turn_fut = run_turn(
-        None,
+        prep.bound,
         TurnId(prep.turn),
         &host.system_prompt,
         prep.history,

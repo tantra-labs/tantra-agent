@@ -100,7 +100,7 @@ async fn spawn_server(host: Arc<AgentHost>) -> (String, oneshot::Receiver<String
         let (a_r, a_w) = tokio::io::split(agent_io);
         let (b_r, mut b_w) = tokio::io::split(bridge_io);
         tokio::spawn(async move {
-            let _ = serve(host, a_r, a_w).await;
+            let _ = serve(host, a_r, a_w, None).await;
         });
         tokio::spawn(async move {
             while let Some(Ok(m)) = stream.next().await {
