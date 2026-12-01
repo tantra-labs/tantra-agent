@@ -1,7 +1,7 @@
 //! Ports for allocation and option-pricing engines.
 //!
 //! Implemented by the `tantra-runtime` composition root so that `tantra-agent-*`
-//! never depends on `tantra-ledger-allocation` or `tantra-market-pricing`
+//! never depends on `tantra-ledger-allocation` or `tantra-market-finance::pricing`
 //! (Agent Tier Rules R1/R4, tantra-agent gap 0022). Pure, synchronous, zero I/O,
 //! zero floats.
 
