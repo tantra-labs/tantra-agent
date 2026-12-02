@@ -10,6 +10,18 @@ use tantra_core::{Decision, Exchange, InstrumentId, OrderRequest, OrderSide, Ord
 
 use crate::audit::{LlmRecord, LlmTrailLogger, sha256_hex};
 use crate::error::ReplayError;
+use uuid::Uuid;
+
+/// Frozen UUIDv5 namespace for deterministic replay order ids. Never change:
+/// doing so alters every client order id reproduced from recorded decisions.
+const DECISION_ORDER_NAMESPACE: Uuid = Uuid::from_u128(162480310913761118847312043453355389905);
+
+fn leg_id(id_seed: &str, leg: usize) -> Uuid {
+    Uuid::new_v5(
+        &DECISION_ORDER_NAMESPACE,
+        format!("{id_seed}|{leg}").as_bytes(),
+    )
+}
 
 /// Deterministic replayer of recorded LLM decision trails.
 #[derive(Debug, Clone)]
@@ -137,15 +149,24 @@ impl PromptReplayer {
         while self.current_idx < self.records.len() {
             let idx = self.current_idx;
             self.current_idx += 1;
-            if let Some(dec) = &self.records[idx].decision {
-                return Self::decision_to_orders(dec, &self.algo_id);
+            if let Some(dec) = self.records[idx].decision.clone() {
+                let seed = self.records[idx].prompt_sha256.clone();
+                return Self::decision_to_orders(&dec, &self.algo_id, &seed);
             }
         }
         Vec::new()
     }
 
     /// Map a domain [`Decision`] into canonical [`OrderRequest`]s.
-    pub fn decision_to_orders(decision: &Decision, fallback_algo_id: &str) -> Vec<OrderRequest> {
+    ///
+    /// Client order ids are deterministic UUIDv5 values derived from `id_seed`
+    /// (the record's prompt SHA-256) and the leg index, so replaying the same
+    /// record reproduces the same ids and distinct prompts yield distinct ids.
+    pub fn decision_to_orders(
+        decision: &Decision,
+        fallback_algo_id: &str,
+        id_seed: &str,
+    ) -> Vec<OrderRequest> {
         match decision {
             Decision::PlaceOrder {
                 symbol,
@@ -169,7 +190,14 @@ impl PromptReplayer {
                         Some(limit) => OrderType::Limit(*limit),
                         None => OrderType::Market,
                     };
-                    let mut order = OrderRequest::new(inst, OrderSide::Buy, order_type, *qty, aid);
+                    let mut order = OrderRequest::with_id(
+                        leg_id(id_seed, 0),
+                        inst,
+                        OrderSide::Buy,
+                        order_type,
+                        *qty,
+                        aid,
+                    );
                     order.tag = Some("replay_buy".into());
                     vec![order]
                 } else {
@@ -186,7 +214,14 @@ impl PromptReplayer {
                         Some(limit) => OrderType::Limit(*limit),
                         None => OrderType::Market,
                     };
-                    let mut order = OrderRequest::new(inst, OrderSide::Sell, order_type, *qty, aid);
+                    let mut order = OrderRequest::with_id(
+                        leg_id(id_seed, 0),
+                        inst,
+                        OrderSide::Sell,
+                        order_type,
+                        *qty,
+                        aid,
+                    );
                     order.tag = Some("replay_sell".into());
                     vec![order]
                 }

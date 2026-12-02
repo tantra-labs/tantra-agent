@@ -79,7 +79,7 @@ async-trait = "0.1"
 futures = "0.3"
 agent-client-protocol = "=5.0.0"
 tokio-util = { version = "0.7", features = ["compat"] }
-uuid = { version = "1", features = ["v4", "v7", "serde"] }
+uuid = { version = "1", features = ["v4", "v5", "v7", "serde"] }
 sqlx = { version = "0.8", features = ["time", "sqlite", "chrono", "uuid", "macros", "migrate"] }
 anyhow = "1"
 bytes = "1"

@@ -15,6 +15,18 @@ use tantra_core::{Decision, Exchange, InstrumentId, OrderRequest, OrderSide, Ord
 use crate::audit::{ChainedLlmAuditRecord, LlmAuditRecord};
 use crate::cache::{JsonlPromptCache, PromptCache};
 use crate::error::ReplayError;
+use uuid::Uuid;
+
+/// Frozen UUIDv5 namespace for deterministic replay order ids. Never change:
+/// doing so alters every client order id reproduced from recorded decisions.
+const DECISION_ORDER_NAMESPACE: Uuid = Uuid::from_u128(63197657492991691278482046750937616194);
+
+fn leg_id(id_seed: &str, leg: usize) -> Uuid {
+    Uuid::new_v5(
+        &DECISION_ORDER_NAMESPACE,
+        format!("{id_seed}|{leg}").as_bytes(),
+    )
+}
 
 /// Operating mode for the prompt replayer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,8 +149,10 @@ impl PromptReplayer {
     /// Advance playback cursor and convert the next recorded decision into candidate [`OrderRequest`]s.
     pub fn next_orders(&mut self) -> Vec<OrderRequest> {
         let fallback_aid = self.algo_id.clone();
-        if let Some(decision) = self.next_decision() {
-            Self::decision_to_orders(decision, &fallback_aid)
+        let idx = self.current_idx;
+        if let Some(decision) = self.next_decision().cloned() {
+            let seed = sha256_hex(&self.records[idx].record.prompt_sha256);
+            Self::decision_to_orders(&decision, &fallback_aid, &seed)
         } else {
             Vec::new()
         }
@@ -203,7 +217,15 @@ impl PromptReplayer {
     }
 
     /// Map a domain [`Decision`] into canonical [`OrderRequest`]s.
-    pub fn decision_to_orders(decision: &Decision, fallback_algo_id: &str) -> Vec<OrderRequest> {
+    ///
+    /// Client order ids are deterministic UUIDv5 values derived from `id_seed`
+    /// (the record's prompt SHA-256) and the leg index, so replaying the same
+    /// record reproduces the same ids and distinct prompts yield distinct ids.
+    pub fn decision_to_orders(
+        decision: &Decision,
+        fallback_algo_id: &str,
+        id_seed: &str,
+    ) -> Vec<OrderRequest> {
         match decision {
             Decision::PlaceOrder {
                 symbol,
@@ -227,7 +249,8 @@ impl PromptReplayer {
                     None => OrderType::Market,
                 };
 
-                let mut order = OrderRequest::new(inst, *side, order_type, *qty, aid);
+                let mut order =
+                    OrderRequest::with_id(leg_id(id_seed, 0), inst, *side, order_type, *qty, aid);
                 order.tag = Some(if *side == OrderSide::Buy {
                     "replay_buy".into()
                 } else {

@@ -938,7 +938,9 @@ impl PortfolioReader for MockPortfolioReader {
         _filter: OrderFilter,
     ) -> Result<Vec<OrderRecord>, PortError> {
         Ok(vec![OrderRecord {
-            client_order_id: ClientOrderId::new("ORD-101"),
+            client_order_id: "00000000-0000-0000-0000-000000000101"
+                .parse::<ClientOrderId>()
+                .expect("valid uuid"),
             broker_order_id: Some("BROKER-101".to_string()),
             algo_id: Some(AlgoId::new("ALPHA-1")),
             account_id: account.clone(),
@@ -1980,7 +1982,10 @@ async fn test_portfolio_tools() {
         .unwrap();
     assert!(out.ok);
     assert_eq!(out.payload["count"], 1);
-    assert_eq!(out.payload["orders"][0]["client_order_id"], "ORD-101");
+    assert_eq!(
+        out.payload["orders"][0]["client_order_id"],
+        "00000000-0000-0000-0000-000000000101"
+    );
 
     // 4. taxlots_view
     let taxlots_tool = registry
