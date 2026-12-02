@@ -5,19 +5,18 @@
 //! across profiles; the profile argument only selects which budget is used when
 //! recalling the stable memory profile for the cached prompt prefix.
 //!
-//! Recall renderers delegate to `tantra_agent_core::prompt` so that cached-prefix
-//! sections stay byte-stable across turns (KV prompt-cache hit) while per-turn
-//! recalled memories land in the turn context.
+//! Recall renderers delegate to `crate::prompt` so that cached-prefix sections
+//! stay byte-stable across turns (KV prompt-cache hit) while per-turn recalled
+//! memories land in the turn context.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use rust_decimal::Decimal;
 
-use tantra_agent_core::memory::{MemoryCategory, MemoryEngine};
-use tantra_agent_core::prompt::default_assemble;
-use tantra_agent_core::prompt::{render_memory_profile_section, render_turn_recalled_memory};
-use tantra_agent_core::{
+use crate::memory::{MemoryCategory, MemoryEngine};
+use crate::prompt::{default_assemble, render_memory_profile_section, render_turn_recalled_memory};
+use crate::{
     MemoryId, MemoryProfile, MemoryStore, ProfileBudget, PromptAssembly, PromptSection,
     ScoredMemory, StoreError,
 };

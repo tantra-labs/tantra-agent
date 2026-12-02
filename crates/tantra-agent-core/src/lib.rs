@@ -14,8 +14,8 @@
 //! - Persistence ports (`SessionStore`, `MemoryStore`) decoupled from concrete runtimes.
 //! - Autonomous scheduled job engine (`jobs`) with cron evaluation, multi-dimensional
 //!   budget enforcement, and an explicit human approval gate.
-//! - Local financial memory engine (`memory`) layered over the `MemoryStore` port.
-//!   (implementation in `src/memory/`)
+//! - Local financial memory engine (`memory`) layered over the `MemoryStore` port,
+//!   including per-profile recall budgeters (`UserMemory`).
 
 pub mod agent_spec;
 pub mod decision;
@@ -48,7 +48,7 @@ pub use indicators::{
     StrategySpec, validate_spec_indicators,
 };
 pub use jq::{JqError, apply_jq_filter};
-pub use memory::{MemoryCategory, MemoryEngine, MemoryFact};
+pub use memory::{MemoryCategory, MemoryEngine, MemoryFact, UserMemory};
 pub use ports::{
     MemoryEntry, MemoryId, MemoryKind, MemoryOrigin, MemoryProfile, MemoryQuery, MemoryStore,
     MessageSeq, NewMemory, NewSession, PersistedMessage, ProfileBudget, RuntimeMode, SaveOutcome,

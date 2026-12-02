@@ -6,6 +6,9 @@
 //! infrastructure concern injected through the port, keeping this module zero-I/O
 //! and WASM-friendly.
 
+pub mod user;
+pub use user::UserMemory;
+
 use std::sync::Arc;
 
 use chrono::Utc;

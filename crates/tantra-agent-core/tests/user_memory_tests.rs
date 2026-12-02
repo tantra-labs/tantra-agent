@@ -10,8 +10,8 @@ use std::sync::{Arc, RwLock};
 use chrono::Utc;
 use rust_decimal::Decimal;
 
-use tantra_agent::UserMemory;
 use tantra_agent_core::Placement;
+use tantra_agent_core::UserMemory;
 use tantra_agent_core::memory::MemoryCategory;
 use tantra_agent_core::ports::{
     MemoryEntry, MemoryId, MemoryKind, MemoryOrigin, MemoryProfile, MemoryQuery, MemoryStore,
