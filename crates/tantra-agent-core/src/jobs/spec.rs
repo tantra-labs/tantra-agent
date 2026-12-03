@@ -1,7 +1,7 @@
 //! Job specifications, budgets, statuses, and persisted job records for the
 //! autonomous scheduled job scheduler (§2.1 of plan 0002).
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
@@ -85,6 +85,11 @@ pub enum JobResult {
 impl JobSpec {
     /// Create a new active, read-only job with the given id and goal.
     pub fn new(id: impl Into<String>, goal: impl Into<String>) -> Self {
+        Self::new_at(id, goal, Utc::now())
+    }
+
+    /// Like [`JobSpec::new`] but stamps the caller-supplied `now` (adapter-boundary clock).
+    pub fn new_at(id: impl Into<String>, goal: impl Into<String>, now: DateTime<Utc>) -> Self {
         Self {
             id: id.into(),
             goal: goal.into(),
@@ -92,7 +97,7 @@ impl JobSpec {
             budget: JobBudget::default(),
             read_only: true,
             status: JobStatus::Active,
-            created_at: Utc::now().to_rfc3339(),
+            created_at: now.to_rfc3339(),
             next_run: None,
         }
     }

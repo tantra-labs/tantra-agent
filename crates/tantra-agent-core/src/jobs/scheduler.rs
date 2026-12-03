@@ -53,12 +53,15 @@ pub trait ApprovalGate: Send + Sync + 'static {
     async fn is_approved(&self, action_id: &str) -> bool;
 }
 
-/// Auto-approves every request. Suitable for read-only/advisory jobs and tests.
+/// Auto-approves every request. **Tests only** (feature `testing`): production
+/// gates are `ManualApprovalGate` and the runtime approval queue.
+#[cfg(any(test, feature = "testing"))]
 #[derive(Debug, Default, Clone, Copy)]
-pub struct PermissiveApprovalGate;
+pub struct AutoApproveGate;
 
+#[cfg(any(test, feature = "testing"))]
 #[async_trait::async_trait]
-impl ApprovalGate for PermissiveApprovalGate {
+impl ApprovalGate for AutoApproveGate {
     async fn request_approval(&self, _action_id: &str, _details: &str) -> Result<bool, JobError> {
         Ok(true)
     }
@@ -86,15 +89,19 @@ impl ApprovalGate for ManualApprovalGate {
 pub type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
 
 /// Evaluates cron schedules against a clock, enforces budgets, and gates execution.
-pub struct JobScheduler<G = PermissiveApprovalGate> {
+///
+/// There is deliberately no default gate: callers must name one explicitly so a
+/// scheduler can never silently fail open.
+pub struct JobScheduler<G> {
     gate: G,
     clock: Clock,
 }
 
-impl JobScheduler<PermissiveApprovalGate> {
-    /// Construct a scheduler with a permissive (auto-approving) gate and the real clock.
-    pub fn permissive() -> Self {
-        Self::with_clock(PermissiveApprovalGate, Arc::new(Utc::now))
+#[cfg(any(test, feature = "testing"))]
+impl JobScheduler<AutoApproveGate> {
+    /// Construct a scheduler with an auto-approving gate and the real clock (tests only).
+    pub fn auto_approve() -> Self {
+        Self::with_clock(AutoApproveGate, Arc::new(Utc::now))
     }
 }
 

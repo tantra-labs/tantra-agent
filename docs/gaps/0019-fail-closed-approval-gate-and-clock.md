@@ -1,4 +1,4 @@
-# 0019 — Job scheduler defaults fail open (`PermissiveApprovalGate`) and reads the wall clock
+# 0019 — Job scheduler wall-clock reads in stores and memory (fail-open gate closed)
 
 **Status**: open
 **Filed**: 2026-11-23 — workspace design review (root plan 0021) · **Kind**: design-flaw · **Severity**: medium
@@ -6,8 +6,9 @@
 
 ## What's stubbed or hardcoded
 
-- `crates/tantra-agent-core/src/jobs/scheduler.rs:56-68`: `PermissiveApprovalGate` returns `Ok(true)` / `true` for everything. `:89` declares `pub struct JobScheduler<G = PermissiveApprovalGate>`, making it the default type parameter, and `JobScheduler::permissive()` (`:96`) uses the real `Utc::now`. `ManualApprovalGate` ("Safe default for production") exists but is not the default.
-- `crates/tantra-agent-core/src/jobs/spec.rs:95`, `sqlite_store.rs:235`, `memory_store.rs:93`, `ref_store.rs:59` and `crates/tantra-agent-core/src/memory/mod.rs:101` call `Utc::now()` inside the library. `tantra-agent-core` is an L3 crate so this is not hard-banned, but jobs and ids are not replayable or testable without the injected `Clock`, which only the scheduler uses.
+Fail-open gate closed 2026-12-03 (root gap 0013 / ADR 0008): `JobScheduler<G>` has no default gate, the auto-approving gate is `AutoApproveGate` behind `cfg(any(test, feature = "testing"))`, and `JobSpec::new_at(.., now)` isolates the one clock read in `JobSpec::new`. Still open (narrowed):
+
+- `crates/tantra-agent-core/src/jobs/sqlite_store.rs:237`, `jobs/memory_store.rs:93` and `memory/mod.rs:104` call `Utc::now()` inside the library; `ref_store.rs` likewise. `JobSpec::new` keeps its signature because callers in tantra-runtime-jobs, tantra-runtime-api-rest and tantra-ui use it.
 
 ## Why
 
@@ -15,9 +16,7 @@ A caller who writes `JobScheduler::<_>::default()` or `permissive()` auto-approv
 
 ## How to close it
 
-1. Remove the default type parameter; rename the permissive gate to `AutoApproveGate` behind `#[cfg(any(test, feature = "testing"))]`.
-2. Make `ManualApprovalGate` or the runtime approval queue the only production gates.
-3. Thread `Clock` into `JobSpec::new`, the stores and `RefStore`.
+1. Thread the injected `Clock` into the stores and `RefStore` (and `memory/mod.rs`); migrate `JobSpec::new` callers to `new_at` in tantra-runtime-jobs, tantra-runtime-api-rest and tantra-ui, then retire `JobSpec::new`.
 
 **Verification**: test in `crates/tantra-agent-core/tests/` that a `trade-intent` job is never approved by a scheduler built from production constructors; deterministic-clock tests for job ids and stores; `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `make check`, targeted `cargo test -p tantra-agent-core --profile prod`, `make prod`.
 

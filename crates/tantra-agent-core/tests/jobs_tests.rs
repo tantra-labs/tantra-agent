@@ -9,8 +9,8 @@ use chrono::{DateTime, FixedOffset, TimeZone, Utc};
 use rust_decimal::Decimal;
 
 use tantra_agent_core::jobs::{
-    ApprovalGate, CronExpr, JobBudget, JobResult, JobScheduler, JobSpec, JobStatus, JobTickAction,
-    ManualApprovalGate, PermissiveApprovalGate,
+    ApprovalGate, AutoApproveGate, CronExpr, JobBudget, JobResult, JobScheduler, JobSpec,
+    JobStatus, JobTickAction, ManualApprovalGate,
 };
 use tantra_agent_core::jobs::{InMemoryJobStore, JobStore, JobStoreError};
 
@@ -121,7 +121,7 @@ async fn test_tick_due_read_only_job_executes() {
         .await
         .expect("create");
 
-    let scheduler = JobScheduler::permissive();
+    let scheduler = JobScheduler::auto_approve();
     let now = at_ist(2026, 11, 9, 9, 0); // Monday 09:00 IST -> due
     let actions = scheduler.tick(now, &store).await.expect("tick");
     assert_eq!(actions.len(), 1);
@@ -140,7 +140,7 @@ async fn test_tick_not_due_skips() {
         .await
         .expect("create");
 
-    let scheduler = JobScheduler::permissive();
+    let scheduler = JobScheduler::auto_approve();
     // Sunday 09:00 IST -> not due (weekday cron).
     let now = at_ist(2026, 11, 8, 9, 0);
     let actions = scheduler.tick(now, &store).await.expect("tick");
@@ -160,7 +160,7 @@ async fn test_tick_budget_exhausted_fails() {
     // Pre-record one run so the budget is exhausted.
     let _ = store.increment_runs(&id).await.expect("increment");
 
-    let scheduler = JobScheduler::permissive();
+    let scheduler = JobScheduler::auto_approve();
     let now = at_ist(2026, 11, 9, 9, 0);
     let actions = scheduler.tick(now, &store).await.expect("tick");
     assert_eq!(actions.len(), 1);
@@ -200,7 +200,7 @@ async fn test_tick_non_read_only_permissive_gate_executes() {
     spec.read_only = false;
     store.create_job(&spec).await.expect("create");
 
-    let scheduler = JobScheduler::permissive();
+    let scheduler = JobScheduler::auto_approve();
     let now = at_ist(2026, 11, 9, 9, 0);
     let actions = scheduler.tick(now, &store).await.expect("tick");
     assert_eq!(actions.len(), 1);
@@ -219,7 +219,7 @@ async fn test_record_execution_advances_next_run_and_runs() {
         .await
         .expect("create");
 
-    let scheduler = JobScheduler::permissive();
+    let scheduler = JobScheduler::auto_approve();
     let now = at_ist(2026, 11, 9, 9, 0);
     let actions = scheduler.tick(now, &store).await.expect("tick");
     assert_eq!(actions.len(), 1);
@@ -237,7 +237,7 @@ async fn test_record_execution_advances_next_run_and_runs() {
 
 #[tokio::test]
 async fn test_approval_gate_implementations() {
-    let permissive = PermissiveApprovalGate;
+    let permissive = AutoApproveGate;
     assert!(permissive.is_approved("any").await);
     let manual = ManualApprovalGate;
     assert!(!manual.is_approved("any").await);
@@ -262,7 +262,7 @@ async fn test_tick_paused_job_skipped() {
     spec.status = JobStatus::Paused;
     store.create_job(&spec).await.expect("create");
 
-    let scheduler = JobScheduler::permissive();
+    let scheduler = JobScheduler::auto_approve();
     let now = at_ist(2026, 11, 9, 9, 0);
     let actions = scheduler.tick(now, &store).await.expect("tick");
     assert!(actions.is_empty(), "paused job must not be ticked");
@@ -278,4 +278,38 @@ async fn test_budget_uses_decimal() {
         max_tool_calls: Some(50),
     };
     assert_eq!(JobBudget::default().max_turns, 20);
+}
+
+/// `JobScheduler` has no default gate type parameter: every caller must name a gate
+/// explicitly (`ManualApprovalGate` in production), so it can never fail open silently.
+#[tokio::test]
+async fn test_manual_gate_never_executes_trade_intent_job() {
+    let store = InMemoryJobStore::new();
+    let mut spec = active_job("trade-intent", "0 9 * * 1-5");
+    spec.read_only = false;
+    store.create_job(&spec).await.expect("create");
+
+    let scheduler = JobScheduler::with_clock(ManualApprovalGate, std::sync::Arc::new(Utc::now));
+    let actions = scheduler
+        .tick(at_ist(2026, 11, 9, 9, 0), &store)
+        .await
+        .expect("tick");
+    assert!(
+        actions
+            .iter()
+            .all(|a| !matches!(a, JobTickAction::Execute { .. }))
+    );
+    assert!(matches!(
+        actions.as_slice(),
+        [JobTickAction::PendingApproval { .. }]
+    ));
+}
+
+#[test]
+fn test_job_spec_new_at_stamps_supplied_time() {
+    let now = at_ist(2026, 11, 9, 9, 0);
+    let a = JobSpec::new_at("j1", "goal", now);
+    let b = JobSpec::new_at("j2", "goal", now);
+    assert_eq!(a.created_at, now.to_rfc3339());
+    assert_eq!(a.created_at, b.created_at);
 }

@@ -9,6 +9,8 @@ description = "Core traits, closed decision parser, grounding checks, and indica
 default = []
 # SQLite-backed JobStore (opt-in; keeps the core crate WASM-friendly without it).
 sqlx-store = ["dep:sqlx"]
+# Test-only helpers (AutoApproveGate). Never enable in production builds.
+testing = []
 
 [dependencies]
 tantra-core = { workspace = true }
@@ -28,4 +30,5 @@ uuid.workspace = true
 sqlx = { workspace = true, optional = true }
 
 [dev-dependencies]
+tantra-agent-core = { path = ".", features = ["testing"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }

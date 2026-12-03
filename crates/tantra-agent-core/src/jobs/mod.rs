@@ -17,8 +17,8 @@ pub mod sqlite_store;
 
 pub use cron::CronExpr;
 pub use memory_store::InMemoryJobStore;
-pub use scheduler::{
-    ApprovalGate, JobError, JobScheduler, JobTickAction, ManualApprovalGate, PermissiveApprovalGate,
-};
+#[cfg(any(test, feature = "testing"))]
+pub use scheduler::AutoApproveGate;
+pub use scheduler::{ApprovalGate, JobError, JobScheduler, JobTickAction, ManualApprovalGate};
 pub use spec::{Job, JobBudget, JobId, JobResult, JobSpec, JobStatus};
 pub use store::{JobStore, JobStoreError};
