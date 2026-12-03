@@ -422,11 +422,13 @@ impl ConfigCatalog {
                 None => None,
             };
             let timeout = Duration::from_millis(p.options.timeout.unwrap_or(120_000));
+            let http = reqwest::Client::new();
             for (mkey, m) in &p.models {
                 let upstream = m.id.clone().unwrap_or_else(|| mkey.clone());
                 let provider =
                     OpenAiCompatibleProvider::new(base_url.clone(), api_key.clone(), upstream)
-                        .with_timeout(timeout);
+                        .with_timeout(timeout)
+                        .with_http_client(http.clone());
                 let id = format!("{pkey}/{mkey}");
                 let info = ModelInfo {
                     id: id.clone(),

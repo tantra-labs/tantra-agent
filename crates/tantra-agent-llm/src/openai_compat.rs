@@ -27,7 +27,7 @@ use rust_decimal::prelude::ToPrimitive;
 use serde_json::{Value, json};
 
 use tantra_agent_core::DecisionParser;
-use tantra_core::Decision;
+use tantra_core::{Decision, SecretString};
 
 use crate::{
     ChatMessage, ChatRequest, ChatRole, ChatStreamEvent, EventStream, LlmError, LlmProvider,
@@ -90,16 +90,42 @@ pub enum FreeTierPolicy {
     Enforce,
 }
 
+/// Default cap on a non-streaming response body and on the total bytes of one SSE stream.
+pub const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+/// Maximum length of a single SSE line that has not yet seen a newline.
+pub const MAX_SSE_LINE_BYTES: usize = 1024 * 1024;
+/// Maximum accumulated argument bytes for one streamed tool call.
+pub const MAX_TOOL_ARG_BYTES: usize = 1024 * 1024;
+/// Maximum serialized request body size.
+pub const MAX_REQUEST_BYTES: usize = 8 * 1024 * 1024;
+/// Maximum bytes read from a non-2xx error body.
+const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
+/// Maximum characters of an invalid SSE payload echoed in an error.
+const MAX_ECHO_CHARS: usize = 200;
+
 /// An LLM provider speaking the OpenAI-compatible HTTP chat protocol.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct OpenAiCompatibleProvider {
     base_url: String,
-    api_key: Option<String>,
+    api_key: Option<SecretString>,
     model: String,
     http: Client,
     free_tier: FreeTierPolicy,
     timeout: Duration,
     structured_output: bool,
+    max_response_bytes: usize,
+}
+
+impl std::fmt::Debug for OpenAiCompatibleProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OpenAiCompatibleProvider")
+            .field("base_url", &self.base_url)
+            .field("model", &self.model)
+            .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
+            .field("timeout", &self.timeout)
+            .field("structured_output", &self.structured_output)
+            .finish()
+    }
 }
 
 impl OpenAiCompatibleProvider {
@@ -114,13 +140,26 @@ impl OpenAiCompatibleProvider {
     ) -> Self {
         Self {
             base_url: base_url.into(),
-            api_key,
+            api_key: api_key.map(SecretString::new),
             model: model.into(),
             http: Client::new(),
             free_tier: FreeTierPolicy::default(),
             timeout: Duration::from_secs(120),
             structured_output: false,
+            max_response_bytes: MAX_RESPONSE_BYTES,
         }
+    }
+
+    /// Reuse a shared `reqwest::Client` (connection pool) for this provider.
+    pub fn with_http_client(mut self, http: reqwest::Client) -> Self {
+        self.http = http;
+        self
+    }
+
+    /// Override the cap on response body / total streamed bytes.
+    pub fn with_max_response_bytes(mut self, limit: usize) -> Self {
+        self.max_response_bytes = limit;
+        self
     }
 
     /// Attach a free-tier guardrail policy.
@@ -155,17 +194,25 @@ impl OpenAiCompatibleProvider {
 
     /// POST a JSON body to the completions endpoint with optional bearer auth.
     async fn post(&self, body: &Value) -> Result<reqwest::Response, LlmError> {
+        let payload = serde_json::to_vec(body)
+            .map_err(|e| LlmError::Transport(format!("request serialization failed: {e}")))?;
+        if payload.len() > MAX_REQUEST_BYTES {
+            return Err(LlmError::RequestTooLarge {
+                limit: MAX_REQUEST_BYTES,
+            });
+        }
         let mut req = self
             .http
             .post(self.completions_url())
-            .json(body)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(payload)
             .timeout(self.timeout);
         if let Some(key) = &self.api_key {
-            req = req.bearer_auth(key);
+            req = req.bearer_auth(key.expose_secret());
         }
         req.send()
             .await
-            .map_err(|e| LlmError::Transport(e.to_string()))
+            .map_err(|e| LlmError::Transport(e.without_url().to_string()))
     }
 
     /// Apply the free-tier guardrail to a reported model name.
@@ -249,13 +296,13 @@ impl LlmProvider for OpenAiCompatibleProvider {
 
         let response = self.post(&body).await?;
         let status = response.status();
-        let value: Value = response
-            .json()
-            .await
-            .map_err(|e| LlmError::Transport(e.to_string()))?;
         if !status.is_success() {
+            let value = read_error_body(response).await;
             return Err(map_http_status(status, &value));
         }
+        let raw = read_capped(response, self.max_response_bytes).await?;
+        let value: Value = serde_json::from_slice(&raw)
+            .map_err(|e| LlmError::Transport(format!("invalid response JSON: {e}")))?;
 
         if let Some(model) = value.get("model").and_then(|v| v.as_str()) {
             self.check_model(model)?;
@@ -280,13 +327,13 @@ impl LlmProvider for OpenAiCompatibleProvider {
         let response = self.post(&body).await?;
         let status = response.status();
         if !status.is_success() {
-            let value: Value = response.json().await.unwrap_or(Value::Null);
+            let value = read_error_body(response).await;
             return Err(map_http_status(status, &value));
         }
 
         let bytes: BoxStream<'static, Result<Bytes, reqwest::Error>> =
             Box::pin(response.bytes_stream());
-        let state = SseState::new(bytes, self.free_tier);
+        let state = SseState::new(bytes, self.free_tier, self.max_response_bytes);
 
         let stream = stream::unfold(state, |mut state| async move {
             loop {
@@ -300,7 +347,10 @@ impl LlmProvider for OpenAiCompatibleProvider {
                     Some(Ok(chunk)) => state.feed_chunk(&chunk),
                     Some(Err(err)) => {
                         state.done = true;
-                        return Some((Err(LlmError::Transport(err.to_string())), state));
+                        return Some((
+                            Err(LlmError::Transport(err.without_url().to_string())),
+                            state,
+                        ));
                     }
                     None => {
                         state.finish();
@@ -352,12 +402,15 @@ struct SseState {
     finished: bool,
     done: bool,
     free_tier: FreeTierPolicy,
+    total_bytes: usize,
+    max_total_bytes: usize,
 }
 
 impl SseState {
     fn new(
         bytes: BoxStream<'static, Result<Bytes, reqwest::Error>>,
         free_tier: FreeTierPolicy,
+        max_total_bytes: usize,
     ) -> Self {
         Self {
             bytes,
@@ -370,11 +423,26 @@ impl SseState {
             finished: false,
             done: false,
             free_tier,
+            total_bytes: 0,
+            max_total_bytes,
         }
+    }
+
+    /// Abort the stream with an error.
+    fn fail(&mut self, err: LlmError) {
+        self.pending.push_back(Err(err));
+        self.done = true;
     }
 
     /// Append a byte chunk and process any complete `data:` lines it contains.
     fn feed_chunk(&mut self, chunk: &Bytes) {
+        self.total_bytes = self.total_bytes.saturating_add(chunk.len());
+        if self.total_bytes > self.max_total_bytes {
+            self.fail(LlmError::ResponseTooLarge {
+                limit: self.max_total_bytes,
+            });
+            return;
+        }
         self.line_buf.extend_from_slice(chunk);
         while let Some(pos) = self.line_buf.iter().position(|&b| b == b'\n') {
             let raw: Vec<u8> = self.line_buf.drain(..=pos).collect();
@@ -388,7 +456,15 @@ impl SseState {
                     return;
                 }
                 self.handle_chunk(data);
+                if self.done {
+                    return;
+                }
             }
+        }
+        if self.line_buf.len() > MAX_SSE_LINE_BYTES {
+            self.fail(LlmError::ResponseTooLarge {
+                limit: MAX_SSE_LINE_BYTES,
+            });
         }
     }
 
@@ -397,8 +473,9 @@ impl SseState {
         let value: Value = match serde_json::from_str(data) {
             Ok(v) => v,
             Err(_) => {
+                let echo: String = data.chars().take(MAX_ECHO_CHARS).collect();
                 self.pending.push_back(Err(LlmError::Transport(format!(
-                    "invalid SSE chunk: {data}"
+                    "invalid SSE chunk: {echo}"
                 ))));
                 self.done = true;
                 return;
@@ -503,6 +580,13 @@ impl SseState {
                         .unwrap_or_default()
                         .to_string();
                     if !arguments_delta.is_empty() {
+                        if accum.arguments.len() + arguments_delta.len() > MAX_TOOL_ARG_BYTES {
+                            self.pending.push_back(Err(LlmError::ResponseTooLarge {
+                                limit: MAX_TOOL_ARG_BYTES,
+                            }));
+                            self.done = true;
+                            return;
+                        }
                         accum.arguments.push_str(&arguments_delta);
                         let call_id = accum.id.clone();
                         self.pending.push_back(Ok(ChatStreamEvent::ToolCallChunk {
@@ -644,6 +728,49 @@ fn openai_message(message: &ChatMessage) -> Value {
         msg["tool_call_id"] = Value::String(tool_call_id.clone());
     }
     msg
+}
+
+/// Read a response body, failing with [`LlmError::ResponseTooLarge`] past `limit` bytes.
+async fn read_capped(response: reqwest::Response, limit: usize) -> Result<Vec<u8>, LlmError> {
+    if response.content_length().is_some_and(|n| n > limit as u64) {
+        return Err(LlmError::ResponseTooLarge { limit });
+    }
+    let mut stream = response.bytes_stream();
+    let mut buf: Vec<u8> = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| LlmError::Transport(e.without_url().to_string()))?;
+        if buf.len() + chunk.len() > limit {
+            return Err(LlmError::ResponseTooLarge { limit });
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf)
+}
+
+/// Read at most [`MAX_ERROR_BODY_BYTES`] of a non-2xx body; JSON if parseable, else the text
+/// wrapped as `{"error":{"message": <text>}}`.
+async fn read_error_body(response: reqwest::Response) -> Value {
+    let mut stream = response.bytes_stream();
+    let mut buf: Vec<u8> = Vec::new();
+    while let Some(Ok(chunk)) = stream.next().await {
+        let room = MAX_ERROR_BODY_BYTES - buf.len();
+        buf.extend_from_slice(&chunk[..chunk.len().min(room)]);
+        if buf.len() >= MAX_ERROR_BODY_BYTES {
+            break;
+        }
+    }
+    match serde_json::from_slice::<Value>(&buf) {
+        Ok(v) => v,
+        Err(_) => {
+            let text = String::from_utf8_lossy(&buf);
+            let text: String = text.trim().chars().take(MAX_ECHO_CHARS).collect();
+            if text.is_empty() {
+                Value::Null
+            } else {
+                json!({ "error": { "message": text } })
+            }
+        }
+    }
 }
 
 /// Map an HTTP status and optional error body onto [`LlmError`].

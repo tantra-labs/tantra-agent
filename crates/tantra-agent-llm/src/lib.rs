@@ -99,6 +99,18 @@ pub enum LlmError {
     /// falling back to another model.
     #[error("{0}")]
     Capability(String),
+    /// The provider response exceeded the configured size cap.
+    #[error("LLM response exceeded {limit} bytes")]
+    ResponseTooLarge {
+        /// The byte limit that was exceeded.
+        limit: usize,
+    },
+    /// The serialized request exceeded the size cap.
+    #[error("LLM request exceeded {limit} bytes")]
+    RequestTooLarge {
+        /// The byte limit that was exceeded.
+        limit: usize,
+    },
 }
 
 /// Role of a participant in a conversation turn.
