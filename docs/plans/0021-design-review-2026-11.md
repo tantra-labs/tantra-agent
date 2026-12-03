@@ -19,7 +19,7 @@ This plan closes those gaps in three phases and schedules three plan-only items 
 | 0012 (closed 2026-11-28) | `propose_trade` untrusted-AI boundary | design-flaw | high |
 | [0013](../gaps/0013-llm-context-budget-retries-cost.md) | Context budget, retries and cost cap | design-flaw | high |
 | [0014](../gaps/0014-tool-result-trust-boundary.md) | Tool-result trust boundary | design-flaw | high |
-| [0015](../gaps/0015-llm-provider-secret-and-buffers.md) | Provider secret redaction and bounded buffers | design-flaw | medium |
+| 0015 *(closed 2026-12-03, `c643684`)* | Provider secret redaction and bounded buffers | design-flaw | medium |
 | [0016](../gaps/0016-mcp-network-transport-auth.md) | MCP network transport auth | design-flaw | medium |
 | [0017](../gaps/0017-acp-session-lifecycle.md) | ACP session lifecycle | design-flaw | medium |
 | [0018](../gaps/0018-codegen-interpolation-safety.md) | Codegen interpolation safety | design-flaw | medium |

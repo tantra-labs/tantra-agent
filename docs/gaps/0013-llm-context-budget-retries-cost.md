@@ -26,5 +26,5 @@ A long chat, or a tool returning 64 KiB several times, overflows the model conte
 
 ## Related
 
-- [0015](0015-llm-provider-secret-and-buffers.md): same provider file (`openai_compat.rs`); share one `reqwest::Client` change.
+- Closed 0015 (`c643684`): same provider file (`openai_compat.rs`); one `reqwest::Client` per provider block already landed there.
 - [0017](0017-acp-session-lifecycle.md): session lifecycle bounds history growth at the host level.
