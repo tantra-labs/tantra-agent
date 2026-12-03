@@ -107,6 +107,25 @@ async fn single_sse_line_without_newline_is_capped() {
 }
 
 #[tokio::test]
+async fn complete_oversized_sse_line_is_capped() {
+    let body = format!("data: {}\n\n", "a".repeat(MAX_SSE_LINE_BYTES + 1024));
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(move || {
+            let body = body.clone();
+            async move { sse(body) }
+        }),
+    );
+    let addr = spawn_router(app).await;
+    let provider = OpenAiCompatibleProvider::new(format!("http://{addr}/v1"), None, "m");
+    let err = last_stream_error(&provider).await;
+    assert!(
+        matches!(err, Some(LlmError::ResponseTooLarge { .. })),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
 async fn streaming_503_keeps_upstream_message() {
     let app = Router::new().route(
         "/v1/chat/completions",

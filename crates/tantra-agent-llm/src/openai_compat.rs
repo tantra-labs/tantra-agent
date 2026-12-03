@@ -445,6 +445,12 @@ impl SseState {
         }
         self.line_buf.extend_from_slice(chunk);
         while let Some(pos) = self.line_buf.iter().position(|&b| b == b'\n') {
+            if pos > MAX_SSE_LINE_BYTES {
+                self.fail(LlmError::ResponseTooLarge {
+                    limit: MAX_SSE_LINE_BYTES,
+                });
+                return;
+            }
             let raw: Vec<u8> = self.line_buf.drain(..=pos).collect();
             let line = String::from_utf8_lossy(&raw);
             let line = line.trim_end_matches(['\r', '\n']).trim();
