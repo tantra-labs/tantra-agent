@@ -1,0 +1,54 @@
+{
+  "dossier_id": "00000000-0000-4000-8000-0000000000a1",
+  "use_case": "options_suitability",
+  "question": "replay question for options_suitability (refused)",
+  "summary": "deterministic replay summary",
+  "receipt": {
+    "receipt_id": "00000000-0000-4000-8000-0000000000b1",
+    "as_of_ist": "2026-11-29T10:00:00+05:30",
+    "fee_schedule_id": "zerodha-2026-10",
+    "status": "verified",
+    "data_ref_ids": [
+      "uc_ref"
+    ]
+  },
+  "options_check": {
+    "available_capital": {
+      "amount": "100000",
+      "currency": "Inr"
+    },
+    "required_premium_or_margin": {
+      "amount": "150000",
+      "currency": "Inr"
+    },
+    "round_trip_fees": {
+      "amount": "2400",
+      "currency": "Inr"
+    },
+    "fee_drag_bps": "160",
+    "max_loss": {
+      "amount": "150000",
+      "currency": "Inr"
+    },
+    "max_loss_pct_of_capital": "150",
+    "breakeven_move_pct": "4.8",
+    "iv_expected_move_1sigma_pct": "3.2",
+    "theta_per_day": {
+      "amount": "-180",
+      "currency": "Inr"
+    },
+    "verdict": {
+      "verdict": "refused",
+      "reasons": [
+        {
+          "code": "lot_cost_exceeds_capital",
+          "detail": "one lot premium 150000 exceeds available capital 100000"
+        },
+        {
+          "code": "fee_drag_excessive",
+          "detail": "round-trip fees 160 bps of notional"
+        }
+      ]
+    }
+  }
+}

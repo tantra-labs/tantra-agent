@@ -110,21 +110,6 @@ impl OptionPricingPort for FakePricing {
     }
 }
 
-const UCS: [UseCaseKind; 3] = [
-    UseCaseKind::CapitalDeployment,
-    UseCaseKind::OptionsSuitability,
-    UseCaseKind::RecurringSavingsPlan,
-];
-
-fn uc_name(uc: UseCaseKind) -> &'static str {
-    match uc {
-        UseCaseKind::CapitalDeployment => "capital_deployment",
-        UseCaseKind::OptionsSuitability => "options_suitability",
-        UseCaseKind::RecurringSavingsPlan => "recurring_savings_plan",
-        UseCaseKind::CustomResearch => "custom_research",
-    }
-}
-
 fn specialist_id(uc: UseCaseKind) -> &'static str {
     match uc {
         UseCaseKind::CapitalDeployment => "capital_allocator",
@@ -133,65 +118,45 @@ fn specialist_id(uc: UseCaseKind) -> &'static str {
     }
 }
 
-fn inr(amount: &str) -> Value {
-    json!({"amount": amount, "currency": "Inr"})
+/// Replay fixtures in `golden/` are synthetic, not market data: deterministic
+/// numbers that exercise the dossier grammar only.
+#[derive(Clone, Copy)]
+struct Case {
+    name: &'static str,
+    uc: UseCaseKind,
+    golden: &'static str,
+    refused: bool,
 }
 
-fn fixture(uc: UseCaseKind) -> Value {
-    let mut d = json!({
-        "dossier_id": "00000000-0000-4000-8000-0000000000a1",
-        "use_case": uc_name(uc),
-        "question": format!("replay question for {}", uc_name(uc)),
-        "summary": "deterministic replay summary",
-        "receipt": {
-            "receipt_id": "00000000-0000-4000-8000-0000000000b1",
-            "as_of_ist": "2026-11-29T10:00:00+05:30",
-            "fee_schedule_id": "zerodha-2026-10",
-            "status": "verified",
-            "data_ref_ids": ["uc_ref"],
-        }
-    });
-    match uc {
-        UseCaseKind::CapitalDeployment => {
-            d["portfolio_impact"] = json!({
-                "total_equity_before": inr("100000"),
-                "total_equity_after": inr("200000"),
-                "hhi_before": "0.5",
-                "hhi_after": "0.3",
-                "effective_n_before": "2",
-                "effective_n_after": "3.3",
-                "max_single_weight_before": "0.6",
-                "max_single_weight_after": "0.4",
-            });
-        }
-        UseCaseKind::OptionsSuitability => {
-            d["options_check"] = json!({
-                "available_capital": inr("100000"),
-                "required_premium_or_margin": inr("5000"),
-                "round_trip_fees": inr("80"),
-                "fee_drag_bps": "16",
-                "max_loss": inr("5000"),
-                "max_loss_pct_of_capital": "5",
-                "breakeven_move_pct": "1.1",
-                "iv_expected_move_1sigma_pct": "3.2",
-                "theta_per_day": inr("-12.5"),
-                "verdict": {"verdict": "suitable"},
-            });
-        }
-        _ => {
-            d["cash_flow"] = json!({
-                "schedule": {
-                    "initial_capital": inr("0"),
-                    "periodic_amount": inr("10000"),
-                    "cadence": {"kind": "monthly_ist_day", "day": 5},
-                    "installments": 3,
-                    "start_date_ist": "2026-12-05",
-                },
-                "total_contributed": inr("30000"),
-            });
-        }
-    }
-    d
+const UCS: [Case; 4] = [
+    Case {
+        name: "uc1_capital_deployment",
+        uc: UseCaseKind::CapitalDeployment,
+        golden: include_str!("golden/research_uc1_capital_deployment.json"),
+        refused: false,
+    },
+    Case {
+        name: "uc2_options_accepted",
+        uc: UseCaseKind::OptionsSuitability,
+        golden: include_str!("golden/research_uc2_options_accepted.json"),
+        refused: false,
+    },
+    Case {
+        name: "uc2_options_refused",
+        uc: UseCaseKind::OptionsSuitability,
+        golden: include_str!("golden/research_uc2_options_refused.json"),
+        refused: true,
+    },
+    Case {
+        name: "uc3_sip_swing",
+        uc: UseCaseKind::RecurringSavingsPlan,
+        golden: include_str!("golden/research_uc3_sip_swing.json"),
+        refused: false,
+    },
+];
+
+fn fixture(case: Case) -> Value {
+    serde_json::from_str(case.golden).expect("golden json")
 }
 
 fn opt_args() -> Value {
@@ -226,13 +191,13 @@ fn prompt_for(uc: UseCaseKind) -> (&'static str, Value, &'static str) {
         ),
         _ => (
             "plan_monthly_sip_swing",
-            json!({"monthly_amount": "10000", "months": "12"}),
+            json!({"monthly_amount": "10000", "months": "24"}),
             "10000",
         ),
     }
 }
 
-async fn build(_uc: UseCaseKind) -> (Arc<McpServer>, ToolRegistry, Arc<RecordingSink>) {
+async fn build(case: Case) -> (Arc<McpServer>, ToolRegistry, Arc<RecordingSink>) {
     let mut registry = ToolRegistry::new();
     let pv = Arc::new(FakeChatTool::new("portfolio_view", ToolRisk::ReadOnly));
     pv.set_result(Ok(json!({"accounts": [], "cash": "0"})));
@@ -243,17 +208,16 @@ async fn build(_uc: UseCaseKind) -> (Arc<McpServer>, ToolRegistry, Arc<Recording
         .with_option_pricing(Arc::new(FakePricing))
         .with_dossier_sink(sink.clone())
         .with_chat_tools(registry.snapshot());
-    server
-        .data_store
-        .export("uc_ref", json!({"uc": uc_name(_uc)}));
+    server.data_store.export("uc_ref", json!({"uc": case.name}));
     let server = Arc::new(server);
     register_quant_chat_tools(&mut registry, server.clone());
     (server, registry, sink)
 }
 
 /// Runs the chat path; returns published dossiers and ToolFinished block JSON.
-async fn run_chat(uc: UseCaseKind) -> (Vec<(Option<SessionId>, ResearchDossier)>, Value, String) {
-    let (_server, mut registry, sink) = build(uc).await;
+async fn run_chat(case: Case) -> (Vec<(Option<SessionId>, ResearchDossier)>, Value, String) {
+    let uc = case.uc;
+    let (_server, mut registry, sink) = build(case).await;
     let _ = &mut registry;
     let llm = Arc::new(ScriptedFakeLlm::new("test-model"));
     let (qname, qargs) = quant_step(uc);
@@ -262,7 +226,7 @@ async fn run_chat(uc: UseCaseKind) -> (Vec<(Option<SessionId>, ResearchDossier)>
     llm.push_tool_call_response(
         "c3",
         "publish_research_dossier",
-        json!({"dossier": fixture(uc)}),
+        json!({"dossier": fixture(case)}),
     );
     llm.push_text_response("done");
 
@@ -325,8 +289,9 @@ async fn rpc(server: &McpServer, id: u64, method: &str, params: Value) -> Value 
     }
 }
 
-async fn run_mcp(uc: UseCaseKind) -> (Vec<(Option<SessionId>, ResearchDossier)>, Value) {
-    let (server, _registry, sink) = build(uc).await;
+async fn run_mcp(case: Case) -> (Vec<(Option<SessionId>, ResearchDossier)>, Value) {
+    let uc = case.uc;
+    let (server, _registry, sink) = build(case).await;
     let (pname, pargs, needle) = prompt_for(uc);
     let p = rpc(
         &server,
@@ -342,7 +307,10 @@ async fn run_mcp(uc: UseCaseKind) -> (Vec<(Option<SessionId>, ResearchDossier)>,
     let calls = [
         ("portfolio_view", json!({})),
         (qname, qargs),
-        ("publish_research_dossier", json!({"dossier": fixture(uc)})),
+        (
+            "publish_research_dossier",
+            json!({"dossier": fixture(case)}),
+        ),
     ];
     let mut payloads = Vec::new();
     for (i, (name, args)) in calls.into_iter().enumerate() {
@@ -366,8 +334,9 @@ fn dossier_json(d: &ResearchDossier) -> Value {
 
 #[tokio::test]
 async fn chat_path_publishes_dossier_per_use_case() {
-    for uc in UCS {
-        let (published, _blocks, first_req) = run_chat(uc).await;
+    for case in UCS {
+        let uc = case.uc;
+        let (published, _blocks, first_req) = run_chat(case).await;
         assert_eq!(published.len(), 1, "{uc:?}");
         assert_eq!(published[0].1.use_case(), uc);
         assert!(published[0].0.is_some(), "chat path must carry a session");
@@ -384,8 +353,9 @@ async fn chat_path_publishes_dossier_per_use_case() {
 
 #[tokio::test]
 async fn mcp_path_publishes_dossier_per_use_case() {
-    for uc in UCS {
-        let (published, _payloads) = run_mcp(uc).await;
+    for case in UCS {
+        let uc = case.uc;
+        let (published, _payloads) = run_mcp(case).await;
         assert_eq!(published.len(), 1, "{uc:?}");
         assert_eq!(published[0].1.use_case(), uc);
         assert!(published[0].0.is_none(), "RPC path has no session");
@@ -394,14 +364,15 @@ async fn mcp_path_publishes_dossier_per_use_case() {
 
 #[tokio::test]
 async fn replay_is_deterministic_and_identical_across_paths() {
-    for uc in UCS {
-        let (a, blocks_a, _) = run_chat(uc).await;
-        let (b, blocks_b, _) = run_chat(uc).await;
+    for case in UCS {
+        let uc = case.uc;
+        let (a, blocks_a, _) = run_chat(case).await;
+        let (b, blocks_b, _) = run_chat(case).await;
         assert_eq!(dossier_json(&a[0].1), dossier_json(&b[0].1), "{uc:?}");
         assert_eq!(blocks_a, blocks_b, "{uc:?} tool results differ");
 
-        let (m1, p1) = run_mcp(uc).await;
-        let (m2, p2) = run_mcp(uc).await;
+        let (m1, p1) = run_mcp(case).await;
+        let (m2, p2) = run_mcp(case).await;
         assert_eq!(dossier_json(&m1[0].1), dossier_json(&m2[0].1), "{uc:?}");
         assert_eq!(p1, p2, "{uc:?} mcp payloads differ");
 
@@ -410,5 +381,40 @@ async fn replay_is_deterministic_and_identical_across_paths() {
             dossier_json(&m1[0].1),
             "{uc:?}: ACP/MCP dossiers differ"
         );
+    }
+}
+
+#[tokio::test]
+async fn golden_dossiers_parse_and_replay_matches() {
+    for case in UCS {
+        let expected: ResearchDossier =
+            serde_json::from_value(fixture(case)).expect("golden parses as ResearchDossier");
+        assert_eq!(expected.use_case(), case.uc, "{}", case.name);
+        let expected_json = dossier_json(&expected);
+        let (chat, _, _) = run_chat(case).await;
+        let (mcp, _) = run_mcp(case).await;
+        assert_eq!(
+            dossier_json(&chat[0].1),
+            expected_json,
+            "{} chat",
+            case.name
+        );
+        assert_eq!(dossier_json(&mcp[0].1), expected_json, "{} mcp", case.name);
+
+        let published = &chat[0].1;
+        if case.refused {
+            let check = published.options_check().expect("options check");
+            assert!(check.verdict().is_refused(), "{}", case.name);
+            assert!(published.candidates().is_empty(), "{}", case.name);
+            assert!(!published.is_actionable(), "{}", case.name);
+        }
+        if case.name == "uc3_sip_swing" {
+            let pi = published.portfolio_impact().expect("portfolio impact");
+            assert!(pi.hhi_after() < pi.hhi_before());
+            assert!(pi.effective_n_after() > pi.effective_n_before());
+            assert_eq!(pi.sector_weights_before()[0].weight, Decimal::new(6, 1));
+            let cf = published.cash_flow().expect("cash flow");
+            assert_eq!(cf.total_contributed().amount(), Decimal::from(240_000));
+        }
     }
 }

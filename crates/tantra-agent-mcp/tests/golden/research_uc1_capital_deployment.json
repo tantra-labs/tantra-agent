@@ -1,0 +1,31 @@
+{
+  "dossier_id": "00000000-0000-4000-8000-0000000000a1",
+  "use_case": "capital_deployment",
+  "question": "replay question for capital_deployment",
+  "summary": "deterministic replay summary",
+  "receipt": {
+    "receipt_id": "00000000-0000-4000-8000-0000000000b1",
+    "as_of_ist": "2026-11-29T10:00:00+05:30",
+    "fee_schedule_id": "zerodha-2026-10",
+    "status": "verified",
+    "data_ref_ids": [
+      "uc_ref"
+    ]
+  },
+  "portfolio_impact": {
+    "total_equity_before": {
+      "amount": "100000",
+      "currency": "Inr"
+    },
+    "total_equity_after": {
+      "amount": "200000",
+      "currency": "Inr"
+    },
+    "hhi_before": "0.5",
+    "hhi_after": "0.3",
+    "effective_n_before": "2",
+    "effective_n_after": "3.3",
+    "max_single_weight_before": "0.6",
+    "max_single_weight_after": "0.4"
+  }
+}
