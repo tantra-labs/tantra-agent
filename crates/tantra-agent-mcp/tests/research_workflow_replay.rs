@@ -6,10 +6,11 @@ use std::sync::Arc;
 
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
+use tantra_agent_acp::{AgentHost, StaticCatalog, serve};
 use tantra_agent_chat::permission::PermissionPolicy;
 use tantra_agent_chat::{
     ChatAgent, ChatConfig, FakeChatTool, InMemorySessionStore, SessionEvent, SessionSelector,
-    ToolRegistry, ToolRisk, TurnOutcome, run_turn_headless,
+    ToolRegistry, ToolRisk, TurnConfig, TurnOutcome, run_turn_headless,
 };
 use tantra_agent_core::quant_ports::{
     AllocationEnginePort, AllocationProblem, MultiPeriodConfig, MultiPeriodPlan, MultiPeriodStep,
@@ -21,6 +22,7 @@ use tantra_agent_core::{
 use tantra_agent_llm::ScriptedFakeLlm;
 use tantra_agent_mcp::{McpServer, RpcMessage, register_quant_chat_tools};
 use tantra_core::{DossierId, InstrumentId, ResearchDossier, UseCaseKind};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::Mutex;
 
 #[derive(Default)]
@@ -328,6 +330,108 @@ async fn run_mcp(case: Case) -> (Vec<(Option<SessionId>, ResearchDossier)>, Valu
     (published, Value::Array(payloads))
 }
 
+/// Send one JSON-RPC request over the ACP duplex and return its response.
+async fn acp_rpc<R: tokio::io::AsyncBufRead + Unpin, W: tokio::io::AsyncWrite + Unpin>(
+    rd: &mut R,
+    w: &mut W,
+    id: u64,
+    method: &str,
+    params: Value,
+) -> Value {
+    let msg = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
+    w.write_all(format!("{msg}\n").as_bytes())
+        .await
+        .expect("write");
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        let mut line = String::new();
+        loop {
+            line.clear();
+            assert!(rd.read_line(&mut line).await.expect("read") > 0, "closed");
+            let v: Value = serde_json::from_str(line.trim()).expect("json line");
+            if v.get("id") == Some(&json!(id)) {
+                return v;
+            }
+        }
+    })
+    .await
+    .expect("acp timeout")
+}
+
+/// Runs the real ACP JSON-RPC server (`session/new` then `session/prompt`).
+async fn run_acp(case: Case) -> Vec<(Option<SessionId>, ResearchDossier)> {
+    let uc = case.uc;
+    let (_server, registry, sink) = build(case).await;
+    let llm = Arc::new(ScriptedFakeLlm::new("fake-a"));
+    let (qname, qargs) = quant_step(uc);
+    llm.push_tool_call_response("c1", "portfolio_view", json!({}));
+    llm.push_tool_call_response("c2", qname, qargs);
+    llm.push_tool_call_response(
+        "c3",
+        "publish_research_dossier",
+        json!({"dossier": fixture(case)}),
+    );
+    llm.push_text_response("done");
+    let allow: HashSet<String> = [
+        "portfolio_view",
+        qname,
+        "publish_research_dossier",
+        "get_research_dossier",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let host = Arc::new(AgentHost {
+        system_prompt: tantra_agent_core::prompt::specialist_by_id(specialist_id(uc))
+            .expect("specialist")
+            .system_prompt
+            .clone(),
+        tools: Arc::new(registry.snapshot()),
+        store: Arc::new(InMemorySessionStore::new()),
+        catalog: Arc::new(StaticCatalog::new().with_model("fake-a", "Fake A", llm)),
+        turn_config: TurnConfig {
+            permission_policy: PermissionPolicy::NonInteractive { allow },
+            ..TurnConfig::default()
+        },
+        max_sessions: 4,
+    });
+    let (client, agent) = tokio::io::duplex(1024 * 1024);
+    let (a_r, a_w) = tokio::io::split(agent);
+    let (c_r, mut c_w) = tokio::io::split(client);
+    let server = tokio::spawn(serve(host, a_r, a_w, None));
+    let mut rd = BufReader::new(c_r);
+    acp_rpc(
+        &mut rd,
+        &mut c_w,
+        1,
+        "initialize",
+        json!({"protocolVersion":1,"clientCapabilities":{}}),
+    )
+    .await;
+    let new = acp_rpc(
+        &mut rd,
+        &mut c_w,
+        2,
+        "session/new",
+        json!({"cwd":"/","mcpServers":[]}),
+    )
+    .await;
+    let sid = new["result"]["sessionId"].as_str().expect("sessionId");
+    let resp = acp_rpc(
+        &mut rd,
+        &mut c_w,
+        3,
+        "session/prompt",
+        json!({"sessionId": sid, "prompt":[{"type":"text","text":"run the research"}]}),
+    )
+    .await;
+    assert!(resp.get("error").is_none(), "{resp}");
+    assert_eq!(resp["result"]["stopReason"], "end_turn", "{resp}");
+    drop(c_w);
+    drop(rd);
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(10), server).await;
+    sink.published.lock().await.clone()
+}
+
 fn dossier_json(d: &ResearchDossier) -> Value {
     serde_json::to_value(d).expect("serialize dossier")
 }
@@ -416,5 +520,35 @@ async fn golden_dossiers_parse_and_replay_matches() {
             let cf = published.cash_flow().expect("cash flow");
             assert_eq!(cf.total_contributed().amount(), Decimal::from(240_000));
         }
+    }
+}
+
+#[tokio::test]
+async fn acp_path_publishes_dossier_per_use_case() {
+    for case in UCS {
+        let published = run_acp(case).await;
+        assert_eq!(published.len(), 1, "{}", case.name);
+        assert_eq!(published[0].1.use_case(), case.uc);
+        let expected: ResearchDossier = serde_json::from_value(fixture(case)).expect("golden");
+        assert_eq!(
+            dossier_json(&published[0].1),
+            dossier_json(&expected),
+            "{} acp vs golden",
+            case.name
+        );
+    }
+}
+
+#[tokio::test]
+async fn replay_identical_across_acp_and_mcp() {
+    for case in UCS {
+        let acp = run_acp(case).await;
+        let (mcp, _) = run_mcp(case).await;
+        assert_eq!(
+            serde_json::to_string(&dossier_json(&acp[0].1)).expect("acp json"),
+            serde_json::to_string(&dossier_json(&mcp[0].1)).expect("mcp json"),
+            "{}: ACP/MCP dossier bytes differ",
+            case.name
+        );
     }
 }

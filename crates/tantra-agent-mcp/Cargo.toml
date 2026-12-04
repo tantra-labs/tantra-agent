@@ -36,3 +36,4 @@ tokio.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
 axum.workspace = true
+tantra-agent-acp = { path = "../tantra-agent-acp" }
