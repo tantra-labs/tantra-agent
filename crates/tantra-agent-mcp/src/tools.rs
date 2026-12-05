@@ -38,6 +38,7 @@ use tantra_agent_core::quant_ports::{
 use tantra_agent_core::{DisplayBlock, MetricItem, TantraResultEnvelope};
 use tantra_agent_replay::{DecisionAuditEntry, RiskOutcome};
 use tantra_core::Decision;
+use tantra_core::analytics::special::{norm_cdf, norm_inv};
 use tantra_core::{Exchange, InstrumentId, OptionType, Price, QuantSeries};
 use tantra_risk::RiskEngine;
 
@@ -1328,8 +1329,8 @@ impl MetricsCalculatorService {
             let z1 = 1.0 - (1.0 / n_f);
             let z2 = 1.0 - (1.0 / (n_f * std::f64::consts::E));
             // standard normal quantile approximation
-            let q1 = approx_norm_inv(z1.clamp(0.001, 0.999));
-            let q2 = approx_norm_inv(z2.clamp(0.001, 0.999));
+            let q1 = norm_inv(z1.clamp(0.001, 0.999));
+            let q2 = norm_inv(z2.clamp(0.001, 0.999));
             (1.0 - euler) * q1 + euler * q2
         } else {
             0.0
@@ -3214,59 +3215,3 @@ fn parse_decimal(val: &serde_json::Value) -> Option<Decimal> {
 // ---------------------------------------------------------------------------
 // Math helpers
 // ---------------------------------------------------------------------------
-
-fn norm_cdf(x: f64) -> f64 {
-    0.5 * (1.0 + erf(x / std::f64::consts::SQRT_2))
-}
-
-fn erf(x: f64) -> f64 {
-    // Horner approximation for error function
-    let a1 = 0.254829592;
-    let a2 = -0.284496736;
-    let a3 = 1.421413741;
-    let a4 = -1.453152027;
-    let a5 = 1.061405429;
-    let p = 0.3275911;
-
-    let sign = if x < 0.0 { -1.0 } else { 1.0 };
-    let abs_x = x.abs();
-
-    let t = 1.0 / (1.0 + p * abs_x);
-    let y = 1.0 - (((((a5 * t + a4) * t) + a3) * t + a2) * t + a1) * t * (-abs_x * abs_x).exp();
-
-    sign * y
-}
-
-fn approx_norm_inv(p: f64) -> f64 {
-    // Beasley-Springer-Moro approximation
-    let a = [
-        -3.969683028665376e+01,
-        2.209460984245205e+02,
-        -2.759285104469687e+02,
-        1.383_577_518_672_69e2,
-        -3.066479806614716e+01,
-        2.506628277459239e+00,
-    ];
-    let b = [
-        -5.447609879822406e+01,
-        1.615858368580409e+02,
-        -1.556989798598866e+02,
-        6.680131188771972e+01,
-        -1.328068155288572e+01,
-    ];
-
-    let q = p - 0.5;
-    if q.abs() <= 0.42 {
-        let r = q * q;
-        q * (((((a[0] * r + a[1]) * r + a[2]) * r + a[3]) * r + a[4]) * r + a[5])
-            / (((((b[0] * r + b[1]) * r + b[2]) * r + b[3]) * r + b[4]) * r + 1.0)
-    } else {
-        let r = if q < 0.0 { p } else { 1.0 - p };
-        let r = (-r.ln()).sqrt();
-        let x = -0.322232431088 - r * (1.0 + r * (0.342242088547 + r * 0.02020700181));
-        let x =
-            x / (0.0993484626060 + r * (0.588581570495 + r * (0.531103462366 + r * 0.10353775285)));
-        let val = r + x;
-        if q < 0.0 { -val } else { val }
-    }
-}
