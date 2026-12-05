@@ -896,7 +896,7 @@ impl PortfolioReader for MockPortfolioReader {
             realized_pnl: Money::inr(dec!(5000.0)),
             unrealized_pnl: Money::inr(dec!(10000.0)),
             lots: vec![TaxLot {
-                lot_id: "LOT-01".to_string(),
+                lot_id: "LOT-01".into(),
                 account_id: account.clone(),
                 instrument: InstrumentId::try_new(Exchange::Nse, "RELIANCE").unwrap(),
                 side: PositionSide::Long,
@@ -916,7 +916,7 @@ impl PortfolioReader for MockPortfolioReader {
         _instrument: &InstrumentId,
     ) -> Result<Vec<TaxLot>, PortError> {
         Ok(vec![TaxLot {
-            lot_id: "LOT-01".to_string(),
+            lot_id: "LOT-01".into(),
             account_id: account.clone(),
             instrument: InstrumentId::try_new(Exchange::Nse, "RELIANCE").unwrap(),
             side: PositionSide::Long,
