@@ -1624,3 +1624,68 @@ async fn test_gateway_describe_tool_volatility() {
         panic!("unexpected response type");
     }
 }
+
+// Fixed trade log vectors (rf = 0, periods_per_year = 4 so sqrt(ppy) = 2):
+//   pnls = [1500, -500, 2200, 800]; mean = 1000; sample std = 1151.8100...
+//   sharpe  = 1000 / 1151.81 * 2 = 1.7364 (python statistics.stdev)
+//   sortino = 1000 / sqrt(500^2 / 4) * 2 = 8 (population-n downside deviation)
+//   equity = 1500, 1000, 3200, 4000; peak 1500 -> max_drawdown = 500
+//   win_rate = 3/4 = 75
+fn fixed_metrics_log() -> serde_json::Value {
+    json!([
+        { "pnl": 1500.0 }, { "pnl": -500.0 }, { "pnl": 2200.0 }, { "pnl": 800.0 }
+    ])
+}
+
+fn fixed_metrics_config() -> serde_json::Value {
+    json!({ "risk_free_rate": 0, "periods_per_year": 4, "num_trials": 1 })
+}
+
+#[test]
+fn test_metrics_calculator_fixed_vectors() {
+    let svc = tantra_agent_mcp::tools::MetricsCalculatorService::new();
+    let out = svc
+        .compute(&fixed_metrics_log(), None, Some(&fixed_metrics_config()))
+        .expect("metrics");
+    assert_eq!(out["sharpe"].as_f64(), Some(1.7364));
+    assert_eq!(out["sortino"].as_f64(), Some(8.0));
+    assert_eq!(out["max_drawdown"].as_f64(), Some(500.0));
+    assert_eq!(out["win_rate"].as_f64(), Some(75.0));
+    assert_eq!(out["total_trades"], 4);
+    assert_eq!(out["expected_max_sharpe"].as_f64(), Some(0.0));
+}
+
+#[test]
+fn test_metrics_calculator_parity_with_core() {
+    use tantra_core::{QuantSeries, sharpe_ratio, sortino_ratio};
+    let pnls: Vec<Decimal> = [1500, -500, 2200, 800]
+        .iter()
+        .map(|v| Decimal::from(*v))
+        .collect();
+    let series = QuantSeries::new(pnls);
+    let four = Decimal::from(4);
+    let sharpe = sharpe_ratio(&series, Decimal::ZERO, four).expect("sharpe");
+    let sortino = sortino_ratio(&series, Decimal::ZERO, four).expect("sortino");
+    let svc = tantra_agent_mcp::tools::MetricsCalculatorService::new();
+    let out = svc
+        .compute(&fixed_metrics_log(), None, Some(&fixed_metrics_config()))
+        .expect("metrics");
+    assert_eq!(
+        out["sharpe"].as_f64().map(|v| (v * 1e4).round()),
+        Some(
+            (sharpe.round_dp(4) * Decimal::from(10000))
+                .to_string()
+                .parse::<f64>()
+                .expect("f64")
+        )
+    );
+    assert_eq!(
+        out["sortino"].as_f64().map(|v| (v * 1e4).round()),
+        Some(
+            (sortino.round_dp(4) * Decimal::from(10000))
+                .to_string()
+                .parse::<f64>()
+                .expect("f64")
+        )
+    );
+}

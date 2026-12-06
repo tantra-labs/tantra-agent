@@ -11,6 +11,7 @@
 //! - `explain_decision`: Explains a recorded decision from the decision audit WAL (prompt, response, parsed Decision, recorded risk outcome).
 
 use std::collections::{BTreeMap, HashMap};
+use std::str::FromStr;
 use std::sync::Arc;
 
 use tantra_agent_analytics::{
@@ -24,6 +25,7 @@ pub use tantra_agent_analytics::{GarchConfig, GarchResult};
 
 use chrono::Utc;
 use rust_decimal::Decimal;
+use rust_decimal::prelude::ToPrimitive;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -38,8 +40,7 @@ use tantra_agent_core::quant_ports::{
 use tantra_agent_core::{DisplayBlock, MetricItem, TantraResultEnvelope};
 use tantra_agent_replay::{DecisionAuditEntry, RiskOutcome};
 use tantra_core::Decision;
-use tantra_core::analytics::special::{norm_cdf, norm_inv};
-use tantra_core::{Exchange, InstrumentId, OptionType, Price, QuantSeries};
+use tantra_core::{DsrConfig, Exchange, InstrumentId, OptionType, Price, QuantSeries};
 use tantra_risk::RiskEngine;
 
 use crate::error::McpError;
@@ -1201,12 +1202,38 @@ impl SpecValidatorService {
 }
 
 /// Metrics Calculator service for un-cherrypicked statistics.
+///
+/// All math is exact `Decimal` and delegates to `tantra_core`
+/// (`sharpe_ratio`, `sortino_ratio`, `compute_dsr`); values become `f64` only
+/// when the JSON payload is built. Semantics vs. the former hand-rolled f64
+/// copy (root gap 0015): Sortino uses the population-`n` downside deviation
+/// (was `n - 1`), and DSR / expected-max-Sharpe are core's (skew/kurtosis from
+/// core, exact `norm_inv`/`norm_cdf`). `trial_sharpe_variance` defaults to 1
+/// (core's `DsrConfig::default`, equal to the old unit-variance quantile
+/// formula) and may be overridden via config.
 pub struct MetricsCalculatorService;
 
 impl Default for MetricsCalculatorService {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Parses a JSON number into an exact `Decimal` from its string form.
+fn json_decimal(v: &serde_json::Value) -> Option<Decimal> {
+    let serde_json::Value::Number(n) = v else {
+        return None;
+    };
+    let s = n.to_string();
+    Decimal::from_str(&s)
+        .or_else(|_| Decimal::from_scientific(&s))
+        .ok()
+}
+
+/// Rounds to `dp` places in `Decimal`, then converts to `f64` for JSON only.
+fn decimal_json_f64(v: Decimal, dp: u32) -> f64 {
+    // f64 only at the JSON boundary.
+    v.round_dp(dp).to_f64().unwrap_or(0.0)
 }
 
 impl MetricsCalculatorService {
@@ -1224,21 +1251,29 @@ impl MetricsCalculatorService {
             .as_array()
             .ok_or_else(|| McpError::InvalidArguments("trade_log must be an array".to_string()))?;
 
+        // 6% Indian risk-free rate default
         let risk_free_rate = config
             .and_then(|c| c.get("risk_free_rate"))
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.06); // 6% Indian risk-free rate default
+            .and_then(json_decimal)
+            .unwrap_or_else(|| Decimal::new(6, 2));
 
-        let periods_per_year = config
-            .and_then(|c| c.get("periods_per_year"))
-            .and_then(|v| v.as_i64())
-            .unwrap_or(252) as f64;
+        let periods_per_year = Decimal::from(
+            config
+                .and_then(|c| c.get("periods_per_year"))
+                .and_then(|v| v.as_i64())
+                .unwrap_or(252),
+        );
 
         let num_trials = config
             .and_then(|c| c.get("num_trials"))
             .and_then(|v| v.as_u64())
             .unwrap_or(1)
             .max(1);
+
+        let trial_sharpe_variance = config
+            .and_then(|c| c.get("trial_sharpe_variance"))
+            .and_then(json_decimal)
+            .unwrap_or(Decimal::ONE);
 
         if trades_arr.is_empty() {
             return Ok(json!({
@@ -1253,62 +1288,31 @@ impl MetricsCalculatorService {
             }));
         }
 
-        let pnls: Vec<f64> = trades_arr
+        let pnls: Vec<Decimal> = trades_arr
             .iter()
-            .map(|t| t.get("pnl").and_then(|v| v.as_f64()).unwrap_or(0.0))
+            .map(|t| t.get("pnl").and_then(json_decimal).unwrap_or(Decimal::ZERO))
             .collect();
 
-        let n = pnls.len() as f64;
-        let winners = pnls.iter().filter(|&&p| p > 0.0).count();
-        let win_rate = (winners as f64 / n) * 100.0;
+        let n = Decimal::from(pnls.len() as u64);
+        let winners = pnls.iter().filter(|p| **p > Decimal::ZERO).count();
+        let win_rate = Decimal::from(winners as u64) * Decimal::ONE_HUNDRED / n;
 
-        let total_pnl: f64 = pnls.iter().sum();
-        let mean_pnl = total_pnl / n;
-
-        // Variance & standard deviation
-        let variance = if n > 1.0 {
-            pnls.iter().map(|p| (p - mean_pnl).powi(2)).sum::<f64>() / (n - 1.0)
-        } else {
-            0.0
-        };
-        let std_dev = variance.sqrt();
-
-        // Excess returns over risk-free
         let rf_per_period = risk_free_rate / periods_per_year;
-        let excess_mean = mean_pnl - rf_per_period;
+        let series = QuantSeries::new(pnls.clone());
 
-        let sharpe = if std_dev > 1e-12 {
-            (excess_mean / std_dev) * periods_per_year.sqrt()
-        } else {
-            0.0
-        };
+        // Zero-dispersion / insufficient data map to 0, as before.
+        let sharpe =
+            tantra_core::sharpe_ratio(&series, rf_per_period, periods_per_year).unwrap_or_default();
+        let sortino = tantra_core::sortino_ratio(&series, rf_per_period, periods_per_year)
+            .unwrap_or_default();
 
-        // Downside deviation for Sortino
-        let downside_sq_sum: f64 = pnls
-            .iter()
-            .map(|&p| p - rf_per_period)
-            .filter(|&r| r < 0.0)
-            .map(|r| r.powi(2))
-            .sum();
-
-        let downside_dev = if n > 1.0 {
-            (downside_sq_sum / (n - 1.0)).sqrt()
-        } else {
-            0.0
-        };
-
-        let sortino = if downside_dev > 1e-12 {
-            (excess_mean / downside_dev) * periods_per_year.sqrt()
-        } else {
-            0.0
-        };
-
-        // Max Drawdown calculation
-        let mut peak = 0.0f64;
-        let mut equity = 0.0f64;
-        let mut max_dd = 0.0f64;
-        for &p in &pnls {
-            equity += p;
+        // Absolute (currency) max drawdown on cumulative P&L; peak starts at 0.
+        let overflow = || McpError::InvalidArguments("pnl magnitude overflows Decimal".into());
+        let mut peak = Decimal::ZERO;
+        let mut equity = Decimal::ZERO;
+        let mut max_dd = Decimal::ZERO;
+        for p in &pnls {
+            equity = equity.checked_add(*p).ok_or_else(overflow)?;
             if equity > peak {
                 peak = equity;
             }
@@ -1318,70 +1322,44 @@ impl MetricsCalculatorService {
             }
         }
 
-        // Order-to-Trade Ratio (OTR)
-        let otr = 1.0; // 1 fill per trade record
+        // Order-to-Trade Ratio (OTR): 1 fill per trade record
+        let otr = Decimal::ONE;
 
-        // Deflated Sharpe Ratio (Bailey & López de Prado 2014)
-        // Computes expected max Sharpe under null hypothesis across num_trials
-        let expected_max_sr = if num_trials > 1 {
-            let euler = 0.5772156649015329;
-            let n_f = num_trials as f64;
-            let z1 = 1.0 - (1.0 / n_f);
-            let z2 = 1.0 - (1.0 / (n_f * std::f64::consts::E));
-            // standard normal quantile approximation
-            let q1 = norm_inv(z1.clamp(0.001, 0.999));
-            let q2 = norm_inv(z2.clamp(0.001, 0.999));
-            (1.0 - euler) * q1 + euler * q2
-        } else {
-            0.0
-        };
+        // Deflated Sharpe Ratio (Bailey & Lopez de Prado 2014), from core.
+        let dsr_result = tantra_core::compute_dsr(
+            sharpe,
+            &pnls,
+            DsrConfig {
+                num_trials: usize::try_from(num_trials).unwrap_or(usize::MAX),
+                trial_sharpe_variance,
+                ..DsrConfig::default()
+            },
+        );
+        let dsr = dsr_result.dsr;
+        let expected_max_sr = dsr_result.expected_max_sharpe;
 
-        // Skewness and Kurtosis
-        let (skew, kurt) = if std_dev > 1e-12 && n > 3.0 {
-            let m3 = pnls.iter().map(|p| (p - mean_pnl).powi(3)).sum::<f64>() / n;
-            let m4 = pnls.iter().map(|p| (p - mean_pnl).powi(4)).sum::<f64>() / n;
-            (m3 / std_dev.powi(3), m4 / std_dev.powi(4))
-        } else {
-            (0.0, 3.0)
-        };
-
-        let sr_var = if n > 1.0 {
-            (1.0 - skew * sharpe + (kurt - 1.0) / 4.0 * sharpe.powi(2)) / (n - 1.0)
-        } else {
-            1.0
-        };
-        let sr_se = sr_var.max(1e-12).sqrt();
-
-        let z_dsr = if sr_se > 1e-12 {
-            (sharpe - expected_max_sr) / sr_se
-        } else {
-            0.0
-        };
-        let dsr = norm_cdf(z_dsr);
-
-        // Probability of Backtest Overfitting (PBO)
-        // Higher DSR and higher trials yield lower PBO
+        // Probability of Backtest Overfitting (PBO) heuristic:
+        // higher DSR and higher trials yield lower PBO.
         let pbo = if num_trials <= 1 {
-            if dsr >= 0.95 { 0.05 } else { 0.25 }
+            if dsr >= Decimal::new(95, 2) {
+                Decimal::new(5, 2)
+            } else {
+                Decimal::new(25, 2)
+            }
         } else {
-            let base_pbo = 1.0 - dsr;
-            base_pbo.clamp(0.0, 1.0)
+            (Decimal::ONE - dsr).clamp(Decimal::ZERO, Decimal::ONE)
         };
-
-        fn round4(v: f64) -> f64 {
-            (v * 10000.0).round() / 10000.0
-        }
 
         Ok(json!({
-            "sharpe": round4(sharpe),
-            "sortino": round4(sortino),
-            "max_drawdown": round4(max_dd),
-            "win_rate": (win_rate * 100.0).round() / 100.0,
-            "otr": round4(otr),
-            "dsr": round4(dsr),
-            "pbo": round4(pbo),
+            "sharpe": decimal_json_f64(sharpe, 4),
+            "sortino": decimal_json_f64(sortino, 4),
+            "max_drawdown": decimal_json_f64(max_dd, 4),
+            "win_rate": decimal_json_f64(win_rate, 2),
+            "otr": decimal_json_f64(otr, 4),
+            "dsr": decimal_json_f64(dsr, 4),
+            "pbo": decimal_json_f64(pbo, 4),
             "total_trades": trades_arr.len(),
-            "expected_max_sharpe": round4(expected_max_sr)
+            "expected_max_sharpe": decimal_json_f64(expected_max_sr, 4)
         }))
     }
 }
