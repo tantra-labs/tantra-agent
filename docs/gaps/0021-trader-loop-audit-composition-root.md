@@ -1,22 +1,18 @@
-# 0021 — No composition root runs a `TraderLoop` with the decision audit writer attached
+# 0021 — Wire `TraderLoop` with `DecisionAuditWriter` in `tantra-runtime`
 
-**Status**: open
+**Status**: open (narrowed 2026-12-08)
 **Filed**: 2026-11-28 — follow-up of gap 0011 (closed) · **Kind**: missing-wiring · **Severity**: medium
 
-## What's stubbed or hardcoded
+## Shipped Slices
 
-- `TraderLoop::with_decision_audit` (`crates/tantra-agent-trader-loop/src/lib.rs`) records every decision and its risk outcome into a `DecisionAuditWriter`, fail-closed. Nothing in production constructs a `TraderLoop` at all, so no audit records are written and MCP `explain_decision` (reading `TANTRA_DECISION_AUDIT_DB`) answers `NotFound` for every key.
-- The audited `run()` records `market_context_json` as `"{}"`: the loop has no market context to pass yet (`run_decision(None, None)`).
-- The `SamplingFingerprint` (temperature, seed) must be supplied by the operator because `LlmProvider` does not expose its sampling settings.
+- **2026-11-28**: `TraderLoop::with_decision_audit` records decisions and `RiskOutcome` fail-closed (`audit_tests`).
+- **2026-12-08** (`477b333`): Added `TraderLoop::run_with_context(reference_price, price_band)` so callers ground `market_context_json` with typed `Price` / `PriceBand` values rather than `"{}"`.
 
-## Why
+## Remaining Scope
 
-The audit pipeline exists end to end in tests only. Until a runtime actor drives the trader loop, there is nothing to explain.
+- `tantra-runtime` (Wave 3) does not yet compose a production `TraderLoop` actor wired with `SqliteDecisionAuditStore::connect(<TANTRA_DECISION_AUDIT_DB>)`, live reference `Price`/`PriceBand`, and operator-configured `SamplingFingerprint` (or `LlmProvider` sampling settings).
 
-## How to close it
+## How to Close
 
-1. In `tantra-runtime` (the composition root), build the trader-loop actor with `SqliteDecisionAuditStore::connect(<same path as TANTRA_DECISION_AUDIT_DB>)` as its writer and the provider's configured temperature/seed.
-2. Pass the reference price / price band the actor holds into the loop and record them as `market_context_json`.
-3. Optionally expose sampling settings on `LlmProvider` so the fingerprint is not operator-supplied.
-
-**Verification**: runtime integration test that one actor turn produces a record `explain_decision` can read back by sequence number.
+1. In `tantra-runtime`, build the trader-loop actor using `SqliteDecisionAuditStore` on `TANTRA_DECISION_AUDIT_DB` and invoke `TraderLoop::run_with_context`.
+2. Add a `tantra-runtime` integration test verifying an actor turn emits an audit entry readable by MCP `explain_decision`.
