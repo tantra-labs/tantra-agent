@@ -116,7 +116,7 @@ pub struct OptionContract {
     /// The option contract itself (e.g. "NFO:NIFTY26NOV24000CE").
     pub instrument: InstrumentId,
     /// Option type: "CE" (call) or "PE" (put) — the canonical FNO symbol-grammar
-    /// codes (`tantra-market-finance`'s `OptionType`).
+    /// codes (`tantra-market-compute`'s `OptionType`).
     pub option_type: String,
     /// Strike price.
     pub strike: Price,

@@ -1,6 +1,6 @@
 //! Read-only experimental statistical study port (plan 0016).
 //!
-//! Decouples `tantra-agent-chat-tools` from `tantra-market-finance` and `tantra-runtime`
+//! Decouples `tantra-agent-chat-tools` from `tantra-market-compute` and `tantra-runtime`
 //! (`Rule R1/R2/R4`) while letting the runtime wire exact-`Decimal` study summaries
 //! into conversational tools.
 
