@@ -33,4 +33,13 @@ pub enum AnalyticsError {
     /// An argument was invalid (e.g. an unsupported state count).
     #[error("invalid argument: {0}")]
     InvalidArgument(String),
+
+    /// A money value could not be converted to `Decimal` (non-finite or out of range).
+    #[error("non-representable money value in `{field}`: {value}")]
+    NonRepresentableMoney {
+        /// Name of the offending field.
+        field: &'static str,
+        /// The offending `f64` value.
+        value: f64,
+    },
 }
