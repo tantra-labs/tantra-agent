@@ -5,7 +5,7 @@
 //! the filesystem and must be called at startup (before the async runtime or from
 //! startup code), never on a request path.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -13,8 +13,10 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
+use crate::LlmProvider;
 use crate::catalog::{ModelInfo, StaticCatalog};
 use crate::openai_compat::OpenAiCompatibleProvider;
+use crate::resilience::FallbackProvider;
 
 /// Configuration errors. Messages may name an env var or file, never a secret value.
 #[derive(Debug, thiserror::Error)]
@@ -51,6 +53,14 @@ pub enum ConfigError {
     /// Configured default model is not in the catalog.
     #[error("default model {0} is not defined by any provider")]
     UnknownDefault(String),
+    /// Configured fallback model is not defined in the catalog.
+    #[error("fallback model {fallback} for {model} is not defined by any provider")]
+    UnknownFallback {
+        /// Model declaring the fallback list.
+        model: String,
+        /// Missing fallback catalog id.
+        fallback: String,
+    },
     /// No models configured.
     #[error("config defines no models")]
     Empty,
@@ -198,6 +208,10 @@ pub struct ModelEntry {
     pub tool_call: Option<bool>,
     /// Token limits.
     pub limit: Option<ModelLimit>,
+    /// Ordered list of fallback catalog model ids (`provider/model`) to try on
+    /// transient pre-first-token failures.
+    #[serde(default)]
+    pub fallback: Vec<String>,
 }
 
 /// Model token limits.
@@ -404,9 +418,18 @@ impl ConfigCatalog {
         loaded: &LoadedConfig,
         env: &dyn Fn(&str) -> Option<String>,
     ) -> Result<StaticCatalog, ConfigError> {
+        struct Entry {
+            info: ModelInfo,
+            provider: Arc<dyn LlmProvider>,
+            fallback: Vec<String>,
+        }
+
         let mut catalog = StaticCatalog::new();
         let mut first: Option<String> = None;
         let mut ids: Vec<String> = Vec::new();
+        let mut entries: Vec<Entry> = Vec::new();
+        let mut by_id: HashMap<String, Arc<dyn LlmProvider>> = HashMap::new();
+
         for (pkey, p) in &loaded.config.provider {
             if p.models.is_empty() {
                 continue;
@@ -425,24 +448,58 @@ impl ConfigCatalog {
             let http = reqwest::Client::new();
             for (mkey, m) in &p.models {
                 let upstream = m.id.clone().unwrap_or_else(|| mkey.clone());
-                let provider =
+                let context = m.limit.as_ref().and_then(|l| l.context);
+                let mut provider =
                     OpenAiCompatibleProvider::new(base_url.clone(), api_key.clone(), upstream)
                         .with_timeout(timeout)
                         .with_http_client(http.clone());
+                if let Some(ctx) = context {
+                    provider = provider.with_context_window(ctx as usize);
+                }
+                let provider: Arc<dyn LlmProvider> = Arc::new(provider);
                 let id = format!("{pkey}/{mkey}");
                 let info = ModelInfo {
                     id: id.clone(),
                     name: m.name.clone().unwrap_or_else(|| mkey.clone()),
                     tool_call: m.tool_call.unwrap_or(false),
-                    context: m.limit.as_ref().and_then(|l| l.context),
+                    context,
                 };
-                catalog = catalog.with_model_info(info, Arc::new(provider));
                 if first.is_none() {
                     first = Some(id.clone());
                 }
-                ids.push(id);
+                ids.push(id.clone());
+                by_id.insert(id, Arc::clone(&provider));
+                entries.push(Entry {
+                    info,
+                    provider,
+                    fallback: m.fallback.clone(),
+                });
             }
         }
+
+        for entry in entries {
+            let effective: Arc<dyn LlmProvider> = if entry.fallback.is_empty() {
+                entry.provider
+            } else {
+                let mut chain = vec![entry.provider];
+                for fb_id in &entry.fallback {
+                    if fb_id == &entry.info.id {
+                        continue;
+                    }
+                    let fb_provider =
+                        by_id
+                            .get(fb_id)
+                            .ok_or_else(|| ConfigError::UnknownFallback {
+                                model: entry.info.id.clone(),
+                                fallback: fb_id.clone(),
+                            })?;
+                    chain.push(Arc::clone(fb_provider));
+                }
+                Arc::new(FallbackProvider::new(chain).map_err(|_| ConfigError::Empty)?)
+            };
+            catalog = catalog.with_model_info(entry.info, effective);
+        }
+
         let default = match &loaded.config.model {
             Some(d) if ids.iter().any(|i| i == d) => d.clone(),
             Some(d) => return Err(ConfigError::UnknownDefault(d.clone())),

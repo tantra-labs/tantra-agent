@@ -325,6 +325,12 @@ impl FakeChatTool {
         self
     }
 
+    /// Mark whether output is untrusted external content.
+    pub fn with_untrusted_output(mut self, untrusted: bool) -> Self {
+        self.traits.untrusted_output = untrusted;
+        self
+    }
+
     /// Set response payload for subsequent executions.
     pub fn set_result(&self, res: Result<Value, String>) {
         *self.result.lock().unwrap() = res;

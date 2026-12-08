@@ -4,17 +4,20 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
+use rust_decimal::Decimal;
 use tokio::sync::mpsc;
 
 use tantra_agent_core::prompt::{
     DEFAULT_CHAT_BASE_PROMPT, format_day_date_prefix, render_memory_profile_section,
 };
 use tantra_agent_core::{
-    MemoryStore, Placement, ProfileBudget, PromptSection, RefReader, SessionScope, SessionStore,
-    StoreError, default_assemble,
+    DataReferenceStore, MemoryStore, Placement, ProfileBudget, PromptSection, RefReader,
+    SessionScope, SessionStore, StoreError, default_assemble,
 };
 use tantra_agent_llm::LlmProvider;
 
+use crate::context::ToolDisclosurePolicy;
+use crate::delegate::CoordinationMode;
 use crate::error::ChatError;
 use crate::event::SessionEvent;
 use crate::permission::PermissionPolicy;
@@ -35,6 +38,16 @@ pub struct ChatConfig {
     pub permission_policy: PermissionPolicy,
     /// Base system prompt instructions.
     pub base_prompt: String,
+    /// Optional cumulative token budget per turn.
+    pub max_total_tokens: Option<u32>,
+    /// Optional cumulative Decimal cost cap per turn.
+    pub max_session_cost: Option<Decimal>,
+    /// Optional `(input_per_1k, output_per_1k)` token rates for cost accounting.
+    pub cost_per_1k_tokens: Option<(Decimal, Decimal)>,
+    /// Progressive tool disclosure policy.
+    pub disclosure: ToolDisclosurePolicy,
+    /// Multi-agent coordination mode.
+    pub coordination_mode: CoordinationMode,
 }
 
 impl Default for ChatConfig {
@@ -45,6 +58,11 @@ impl Default for ChatConfig {
             default_tool_timeout: Duration::from_secs(30),
             permission_policy: PermissionPolicy::Interactive,
             base_prompt: DEFAULT_CHAT_BASE_PROMPT.to_string(),
+            max_total_tokens: None,
+            max_session_cost: None,
+            cost_per_1k_tokens: None,
+            disclosure: ToolDisclosurePolicy::default(),
+            coordination_mode: CoordinationMode::default(),
         }
     }
 }
@@ -57,6 +75,7 @@ pub struct ChatAgent {
     session_store: Arc<dyn SessionStore>,
     memory_store: Option<Arc<dyn MemoryStore>>,
     ref_reader: Option<Arc<dyn RefReader>>,
+    ref_store: Option<Arc<DataReferenceStore>>,
     config: ChatConfig,
 }
 
@@ -143,7 +162,16 @@ impl ChatAgent {
             stream_retries: self.config.stream_retries,
             default_tool_timeout: self.config.default_tool_timeout,
             permission_policy: self.config.permission_policy.clone(),
-            ref_reader: self.ref_reader.clone(),
+            ref_reader: self
+                .ref_reader
+                .clone()
+                .or_else(|| self.ref_store.clone().map(|s| s as Arc<dyn RefReader>)),
+            ref_store: self.ref_store.clone(),
+            max_total_tokens: self.config.max_total_tokens,
+            max_session_cost: self.config.max_session_cost,
+            cost_per_1k_tokens: self.config.cost_per_1k_tokens,
+            disclosure: self.config.disclosure.clone(),
+            coordination_mode: self.config.coordination_mode,
         };
 
         let tool_snapshot = self.registry.snapshot();
@@ -188,6 +216,7 @@ pub struct ChatAgentBuilder {
     session_store: Arc<dyn SessionStore>,
     memory_store: Option<Arc<dyn MemoryStore>>,
     ref_reader: Option<Arc<dyn RefReader>>,
+    ref_store: Option<Arc<DataReferenceStore>>,
     config: ChatConfig,
 }
 
@@ -204,6 +233,7 @@ impl ChatAgentBuilder {
             session_store,
             memory_store: None,
             ref_reader: None,
+            ref_store: None,
             config: ChatConfig::default(),
         }
     }
@@ -221,6 +251,14 @@ impl ChatAgentBuilder {
         self
     }
 
+    /// Attach a full [`DataReferenceStore`] (enables both chart resolution and
+    /// ref-backed context compaction of aged tool results).
+    pub fn ref_store(mut self, ref_store: Arc<DataReferenceStore>) -> Self {
+        self.ref_reader.get_or_insert_with(|| ref_store.clone());
+        self.ref_store = Some(ref_store);
+        self
+    }
+
     /// Supply custom engine configuration.
     pub fn config(mut self, config: ChatConfig) -> Self {
         self.config = config;
@@ -235,6 +273,7 @@ impl ChatAgentBuilder {
             session_store: self.session_store,
             memory_store: self.memory_store,
             ref_reader: self.ref_reader,
+            ref_store: self.ref_store,
             config: self.config,
         })
     }

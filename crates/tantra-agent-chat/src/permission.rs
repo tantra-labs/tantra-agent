@@ -43,6 +43,10 @@ pub enum ConfirmOverride {
 }
 
 /// Execution traits and risk profile for a ChatTool.
+///
+/// Every tool implementation must construct [`ToolTraits::new`] explicitly
+/// with its [`ToolRisk`] classification (`Default` is intentionally omitted so
+/// no tool silently defaults to `ReadOnly`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolTraits {
     /// Risk classification level.
@@ -53,17 +57,10 @@ pub struct ToolTraits {
     pub timeout: Option<Duration>,
     /// User confirmation override.
     pub confirm: ConfirmOverride,
-}
-
-impl Default for ToolTraits {
-    fn default() -> Self {
-        Self {
-            risk: ToolRisk::ReadOnly,
-            concurrency_safe: true,
-            timeout: Some(Duration::from_secs(30)),
-            confirm: ConfirmOverride::Default,
-        }
-    }
+    /// Whether output contains external / untrusted user/web content (taints the turn
+    /// so subsequent mutating tools require fresh explicit confirmation).
+    #[serde(default)]
+    pub untrusted_output: bool,
 }
 
 impl ToolTraits {
@@ -74,6 +71,7 @@ impl ToolTraits {
             concurrency_safe: matches!(risk, ToolRisk::ReadOnly),
             timeout: Some(Duration::from_secs(30)),
             confirm: ConfirmOverride::Default,
+            untrusted_output: matches!(risk, ToolRisk::External),
         }
     }
 
@@ -92,6 +90,12 @@ impl ToolTraits {
     /// Set user confirmation override.
     pub fn confirm(mut self, confirm: ConfirmOverride) -> Self {
         self.confirm = confirm;
+        self
+    }
+
+    /// Mark this tool's output as untrusted external content for prompt-injection taint tracking.
+    pub fn untrusted_output(mut self) -> Self {
+        self.untrusted_output = true;
         self
     }
 }

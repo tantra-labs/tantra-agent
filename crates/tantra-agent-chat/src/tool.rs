@@ -10,7 +10,7 @@ use tantra_agent_core::{SessionId, ToolError, ToolOutput, ToolSpec};
 use tokio::sync::mpsc;
 
 use crate::event::{CallId, SessionEvent, TurnId};
-use crate::permission::{ToolRisk, ToolTraits};
+use crate::permission::ToolTraits;
 
 /// Validation and planning context passed to `ChatTool::plan`.
 #[derive(Debug, Clone)]
@@ -32,7 +32,7 @@ pub struct ToolPlan {
     /// Short human-readable summary for permission prompts and logs.
     pub summary: String,
     /// Dynamic risk override if computed dynamically.
-    pub risk_override: Option<ToolRisk>,
+    pub risk_override: Option<crate::permission::ToolRisk>,
     /// Require a fresh confirmation for every call; session grants never apply.
     pub confirm_each_call: bool,
 }
@@ -104,10 +104,8 @@ pub trait ChatTool: Send + Sync + 'static {
     /// Tool specification (name, description, schema).
     fn spec(&self) -> &ToolSpec;
 
-    /// Execution traits (risk level, concurrency safety, timeout).
-    fn traits(&self) -> ToolTraits {
-        ToolTraits::default()
-    }
+    /// Execution traits (risk level, concurrency safety, timeout, taint policy).
+    fn traits(&self) -> ToolTraits;
 
     /// Synchronous validation and plan generation before execution.
     fn plan(&self, input: &Value, ctx: &PlanContext<'_>) -> Result<ToolPlan, ToolError> {
@@ -170,9 +168,28 @@ pub struct ToolSet {
 }
 
 impl ToolSet {
+    /// Construct a [`ToolSet`] filtered by canonical tool name (used to enforce specialist allowlists).
+    pub fn filtered<F>(&self, mut pred: F) -> Self
+    where
+        F: FnMut(&str) -> bool,
+    {
+        let tools = self
+            .tools
+            .iter()
+            .filter(|(name, _)| pred(name.as_str()))
+            .map(|(k, v)| (k.clone(), Arc::clone(v)))
+            .collect();
+        Self { tools }
+    }
+
     /// Retrieve tool from snapshot, supporting optional `tantra_` prefix and aliases.
     pub fn get(&self, name: &str) -> Option<Arc<dyn ChatTool>> {
         resolve_tool(&self.tools, name)
+    }
+
+    /// Iterate over registered canonical tool implementations.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &Arc<dyn ChatTool>)> {
+        self.tools.iter().map(|(k, v)| (k.as_str(), v))
     }
 
     /// Return tool specifications in snapshot.

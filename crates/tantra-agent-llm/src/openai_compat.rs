@@ -23,6 +23,7 @@ use bytes::Bytes;
 use futures::stream::BoxStream;
 use futures::{StreamExt, stream};
 use reqwest::Client;
+use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
 use serde_json::{Value, json};
 
@@ -31,7 +32,7 @@ use tantra_core::{Decision, SecretString};
 
 use crate::{
     ChatMessage, ChatRequest, ChatRole, ChatStreamEvent, EventStream, LlmError, LlmProvider,
-    LlmToolCall, MessagePart, StopReason, Usage,
+    LlmToolCall, MessagePart, SamplingFingerprint, StopReason, Usage,
 };
 
 /// Common free-tier model name fragments accepted by the guardrail.
@@ -98,6 +99,8 @@ pub const MAX_SSE_LINE_BYTES: usize = 1024 * 1024;
 pub const MAX_TOOL_ARG_BYTES: usize = 1024 * 1024;
 /// Maximum serialized request body size.
 pub const MAX_REQUEST_BYTES: usize = 8 * 1024 * 1024;
+/// Default model context window assumed when config omits `limit.context`.
+pub const DEFAULT_CONTEXT_WINDOW: usize = 128_000;
 /// Maximum bytes read from a non-2xx error body.
 const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
 /// Maximum characters of an invalid SSE payload echoed in an error.
@@ -114,6 +117,9 @@ pub struct OpenAiCompatibleProvider {
     timeout: Duration,
     structured_output: bool,
     max_response_bytes: usize,
+    context_window: usize,
+    temperature: Option<Decimal>,
+    seed: Option<u64>,
 }
 
 impl std::fmt::Debug for OpenAiCompatibleProvider {
@@ -124,6 +130,7 @@ impl std::fmt::Debug for OpenAiCompatibleProvider {
             .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
             .field("timeout", &self.timeout)
             .field("structured_output", &self.structured_output)
+            .field("context_window", &self.context_window)
             .finish()
     }
 }
@@ -147,6 +154,9 @@ impl OpenAiCompatibleProvider {
             timeout: Duration::from_secs(120),
             structured_output: false,
             max_response_bytes: MAX_RESPONSE_BYTES,
+            context_window: DEFAULT_CONTEXT_WINDOW,
+            temperature: None,
+            seed: None,
         }
     }
 
@@ -159,6 +169,20 @@ impl OpenAiCompatibleProvider {
     /// Override the cap on response body / total streamed bytes.
     pub fn with_max_response_bytes(mut self, limit: usize) -> Self {
         self.max_response_bytes = limit;
+        self
+    }
+
+    /// Override the configured context window size in tokens.
+    pub fn with_context_window(mut self, tokens: usize) -> Self {
+        self.context_window = tokens.max(1);
+        self
+    }
+
+    /// Attach default sampling parameters (temperature and/or deterministic seed)
+    /// propagated into requests and exposed via [`LlmProvider::sampling_fingerprint`].
+    pub fn with_sampling(mut self, temperature: Option<Decimal>, seed: Option<u64>) -> Self {
+        self.temperature = temperature;
+        self.seed = seed;
         self
     }
 
@@ -248,10 +272,13 @@ impl OpenAiCompatibleProvider {
             "stream": true,
             "stream_options": { "include_usage": true },
         });
-        if let Some(temperature) = request.temperature {
+        if let Some(temperature) = request.temperature.or(self.temperature) {
             if let Some(f) = temperature.to_f64() {
                 body["temperature"] = json!(f);
             }
+        }
+        if let Some(seed) = self.seed {
+            body["seed"] = json!(seed);
         }
         if let Some(max_tokens) = request.max_tokens {
             body["max_tokens"] = json!(max_tokens);
@@ -284,12 +311,16 @@ impl LlmProvider for OpenAiCompatibleProvider {
     }
 
     async fn generate(&self, prompt: &str) -> Result<(String, Decision), LlmError> {
+        let temp = self.temperature.and_then(|t| t.to_f64()).unwrap_or(0.0);
         let mut body = json!({
             "model": self.model,
             "messages": [{ "role": "user", "content": prompt }],
-            "temperature": 0.0,
+            "temperature": temp,
             "stream": false,
         });
+        if let Some(seed) = self.seed {
+            body["seed"] = json!(seed);
+        }
         if self.structured_output {
             body["response_format"] = json!({ "type": "json_object" });
         }
@@ -297,8 +328,9 @@ impl LlmProvider for OpenAiCompatibleProvider {
         let response = self.post(&body).await?;
         let status = response.status();
         if !status.is_success() {
+            let retry_after = parse_retry_after(response.headers());
             let value = read_error_body(response).await;
-            return Err(map_http_status(status, &value));
+            return Err(map_http_status(status, &value, retry_after));
         }
         let raw = read_capped(response, self.max_response_bytes).await?;
         let value: Value = serde_json::from_slice(&raw)
@@ -327,8 +359,9 @@ impl LlmProvider for OpenAiCompatibleProvider {
         let response = self.post(&body).await?;
         let status = response.status();
         if !status.is_success() {
+            let retry_after = parse_retry_after(response.headers());
             let value = read_error_body(response).await;
-            return Err(map_http_status(status, &value));
+            return Err(map_http_status(status, &value, retry_after));
         }
 
         let bytes: BoxStream<'static, Result<Bytes, reqwest::Error>> =
@@ -368,7 +401,7 @@ impl LlmProvider for OpenAiCompatibleProvider {
     }
 
     fn context_window(&self) -> usize {
-        128_000
+        self.context_window
     }
 
     fn supports(&self, feature: &str) -> bool {
@@ -378,6 +411,17 @@ impl LlmProvider for OpenAiCompatibleProvider {
             // The OpenAI-compatible multimodal message format supports image content parts.
             "vision" => true,
             _ => false,
+        }
+    }
+
+    fn sampling_fingerprint(&self) -> Option<SamplingFingerprint> {
+        if self.temperature.is_some() || self.seed.is_some() {
+            Some(SamplingFingerprint {
+                temperature: self.temperature,
+                seed: self.seed,
+            })
+        } else {
+            None
         }
     }
 }
@@ -753,6 +797,14 @@ async fn read_capped(response: reqwest::Response, limit: usize) -> Result<Vec<u8
     Ok(buf)
 }
 
+/// Parse an integer `Retry-After` header value in seconds, if present and valid.
+fn parse_retry_after(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+    headers
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok())
+}
+
 /// Read at most [`MAX_ERROR_BODY_BYTES`] of a non-2xx body; JSON if parseable, else the text
 /// wrapped as `{"error":{"message": <text>}}`.
 async fn read_error_body(response: reqwest::Response) -> Value {
@@ -779,8 +831,12 @@ async fn read_error_body(response: reqwest::Response) -> Value {
     }
 }
 
-/// Map an HTTP status and optional error body onto [`LlmError`].
-fn map_http_status(status: reqwest::StatusCode, value: &Value) -> LlmError {
+/// Map an HTTP status, optional error body, and optional `Retry-After` header onto [`LlmError`].
+fn map_http_status(
+    status: reqwest::StatusCode,
+    value: &Value,
+    retry_after_secs: Option<u64>,
+) -> LlmError {
     let message = value
         .get("error")
         .and_then(|e| e.get("message"))
@@ -789,7 +845,12 @@ fn map_http_status(status: reqwest::StatusCode, value: &Value) -> LlmError {
         .unwrap_or_else(|| format!("HTTP {status}"));
     match status.as_u16() {
         401 | 403 => LlmError::Auth,
-        429 => LlmError::RateLimited,
+        429 => match retry_after_secs {
+            Some(secs) => LlmError::RateLimitedWithRetry {
+                retry_after_secs: secs,
+            },
+            None => LlmError::RateLimited,
+        },
         _ => LlmError::Transport(format!("HTTP {status}: {message}")),
     }
 }

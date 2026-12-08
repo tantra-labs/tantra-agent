@@ -11,6 +11,7 @@
 use std::collections::VecDeque;
 use std::pin::Pin;
 use std::sync::Mutex;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use futures::Stream;
@@ -20,11 +21,12 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use tantra_agent_core::ToolSpec;
-use tantra_core::Decision;
+pub use tantra_core::Decision;
 
 pub mod catalog;
 pub mod openai_compat;
 pub mod providers;
+pub mod resilience;
 
 pub use catalog::{CatalogError, ModelCatalog, ModelInfo, StaticCatalog};
 pub use openai_compat::{FreeTierPolicy, OpenAiCompatibleProvider, is_free_tier_model};
@@ -32,6 +34,16 @@ pub use providers::{
     ConfigCatalog, ConfigError, LoadedConfig, RuntimeBlock, RuntimeEndpoint, TantraConfig,
     config_paths, load_config, merge, parse_config, resolve_runtime, resolve_value,
 };
+pub use resilience::{FallbackProvider, RetryPolicy, RetryingProvider};
+
+/// Effective sampling parameters exposed by a configured [`LlmProvider`] for replay auditing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SamplingFingerprint {
+    /// Configured sampling temperature, if any.
+    pub temperature: Option<Decimal>,
+    /// Deterministic sampling seed, if configured.
+    pub seed: Option<u64>,
+}
 
 /// A cryptographic hash of a prompt, used for deterministic replay.
 ///
@@ -80,6 +92,12 @@ pub enum LlmError {
     /// Rate limit exceeded; too many requests in a given time window.
     #[error("rate limited")]
     RateLimited,
+    /// Rate limit exceeded with an upstream `Retry-After` duration in seconds.
+    #[error("rate limited (retry after {retry_after_secs}s)")]
+    RateLimitedWithRetry {
+        /// Wait interval suggested by the upstream `Retry-After` header.
+        retry_after_secs: u64,
+    },
     /// Context length exceeded model maximum window.
     #[error("context length exceeded")]
     ContextLengthExceeded,
@@ -111,6 +129,27 @@ pub enum LlmError {
         /// The byte limit that was exceeded.
         limit: usize,
     },
+}
+
+impl LlmError {
+    /// Server-suggested backoff interval when `Retry-After` was returned.
+    pub fn retry_after(&self) -> Option<Duration> {
+        match self {
+            Self::RateLimitedWithRetry { retry_after_secs } => {
+                Some(Duration::from_secs(*retry_after_secs))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether this error represents a transient upstream condition safe to retry
+    /// or fail over before any output token is produced.
+    pub fn is_retryable(&self) -> bool {
+        matches!(
+            self,
+            Self::RateLimited | Self::RateLimitedWithRetry { .. } | Self::Transport(_)
+        )
+    }
 }
 
 /// Role of a participant in a conversation turn.
@@ -450,6 +489,11 @@ pub trait LlmProvider: Send + Sync + 'static {
     /// Checks if the model supports a given feature.
     fn supports(&self, _feature: &str) -> bool {
         false
+    }
+
+    /// Effective sampling configuration recorded in audit logs for reproducibility.
+    fn sampling_fingerprint(&self) -> Option<SamplingFingerprint> {
+        None
     }
 }
 

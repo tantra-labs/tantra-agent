@@ -6,17 +6,27 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use futures::StreamExt;
+use rust_decimal::Decimal;
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
-use tantra_agent_core::{PersistedMessage, RefReader, SessionId, SessionStore, ToolError};
+use tantra_agent_core::{
+    DataReferenceStore, PersistedMessage, RefReader, SessionId, SessionStore, ToolError, ToolSpec,
+};
 use tantra_agent_llm::{
-    ChatMessage, ChatRequest, ChatRole, ChatStreamEvent, LlmProvider, LlmToolCall, LlmToolResult,
+    ChatMessage, ChatRequest, ChatStreamEvent, LlmProvider, LlmToolCall, LlmToolResult,
     MessagePart, StopReason, Usage,
 };
 use tantra_agent_replay::hash_request;
 
 use crate::cancel::CancellationToken;
+use crate::context::{
+    ContextBudget, MAX_TOOL_OUTPUT_BYTES, ToolDisclosurePolicy, build_progressive_tool_view,
+    compact_tool_history, compute_session_cost, estimate_request_tokens,
+    extract_described_tool_name, history_to_chat_messages, is_describe_tool_name,
+    truncate_json_structurally, wrap_tool_result_envelope,
+};
+use crate::delegate::CoordinationMode;
 use crate::error::{ChatError, ChatErrorView};
 use crate::event::{
     CallId, SessionEvent, ToolCallView, ToolDisplay, ToolOutcome, TurnId, TurnOutcome,
@@ -27,33 +37,8 @@ use crate::permission::{
 };
 use crate::tool::{PlanContext, ToolContext, ToolSet};
 
-const MAX_TOOL_OUTPUT_BYTES: usize = 64 * 1024; // 64 KiB cap per tool result
-
-fn utf8_prefix_end(s: &str, max_bytes: usize) -> usize {
-    if s.len() <= max_bytes {
-        return s.len();
-    }
-    let mut end = max_bytes;
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    end
-}
-
 fn bound_json_payload(value: &Value) -> Value {
-    match serde_json::to_string(value) {
-        Ok(serialized) if serialized.len() <= MAX_TOOL_OUTPUT_BYTES => value.clone(),
-        Ok(serialized) => {
-            let preview_end = utf8_prefix_end(&serialized, 4096);
-            serde_json::json!({
-                "_truncated": true,
-                "bytes": serialized.len(),
-                "max_bytes": MAX_TOOL_OUTPUT_BYTES,
-                "preview": &serialized[..preview_end],
-            })
-        }
-        Err(_) => Value::Null,
-    }
+    truncate_json_structurally(value, MAX_TOOL_OUTPUT_BYTES)
 }
 
 /// Point at which a turn was cancelled.
@@ -95,6 +80,8 @@ pub(crate) enum TurnState {
         thinking: String,
         stop_reason: StopReason,
         usage: Usage,
+        effective_system_prompt: String,
+        effective_tools: Vec<ToolSpec>,
     },
     Dispatching {
         round: u32,
@@ -120,6 +107,18 @@ pub struct TurnConfig {
     /// Optional reference store reader used to resolve `DisplayBlock::Chart` URIs
     /// into bounded inline series for chat clients.
     pub ref_reader: Option<Arc<dyn RefReader>>,
+    /// Optional reference store used when compacting aged tool results into `$tantra/ref/...` URIs.
+    pub ref_store: Option<Arc<DataReferenceStore>>,
+    /// Optional hard token ceiling across rounds in one turn (gap 0013).
+    pub max_total_tokens: Option<u32>,
+    /// Optional hard session cost ceiling in currency units computed with [`Decimal`] (gap 0013).
+    pub max_session_cost: Option<Decimal>,
+    /// Optional `(input_per_1k, output_per_1k)` token pricing for cost accounting.
+    pub cost_per_1k_tokens: Option<(Decimal, Decimal)>,
+    /// Progressive tool schema disclosure policy (gap 0024).
+    pub disclosure: ToolDisclosurePolicy,
+    /// Multi-agent specialist coordination mode (gap 0025).
+    pub coordination_mode: CoordinationMode,
 }
 
 impl std::fmt::Debug for TurnConfig {
@@ -130,6 +129,11 @@ impl std::fmt::Debug for TurnConfig {
             .field("default_tool_timeout", &self.default_tool_timeout)
             .field("permission_policy", &self.permission_policy)
             .field("has_ref_reader", &self.ref_reader.is_some())
+            .field("has_ref_store", &self.ref_store.is_some())
+            .field("max_total_tokens", &self.max_total_tokens)
+            .field("max_session_cost", &self.max_session_cost)
+            .field("disclosure", &self.disclosure)
+            .field("coordination_mode", &self.coordination_mode)
             .finish()
     }
 }
@@ -138,6 +142,43 @@ impl TurnConfig {
     /// Attach a reference reader for resolving `DisplayBlock::Chart` series refs.
     pub fn with_ref_reader(mut self, ref_reader: Arc<dyn RefReader>) -> Self {
         self.ref_reader = Some(ref_reader);
+        self
+    }
+
+    /// Attach a [`DataReferenceStore`] for exporting compacted tool payloads during a turn.
+    pub fn with_ref_store(mut self, ref_store: Arc<DataReferenceStore>) -> Self {
+        self.ref_reader.get_or_insert_with(|| ref_store.clone());
+        self.ref_store = Some(ref_store);
+        self
+    }
+
+    /// Set a cumulative token budget for the turn.
+    pub fn with_max_total_tokens(mut self, max_total_tokens: u32) -> Self {
+        self.max_total_tokens = Some(max_total_tokens);
+        self
+    }
+
+    /// Set a `Decimal` cost ceiling together with per-1k token pricing.
+    pub fn with_cost_cap(
+        mut self,
+        max_session_cost: Decimal,
+        input_per_1k: Decimal,
+        output_per_1k: Decimal,
+    ) -> Self {
+        self.max_session_cost = Some(max_session_cost);
+        self.cost_per_1k_tokens = Some((input_per_1k, output_per_1k));
+        self
+    }
+
+    /// Set the progressive tool disclosure policy for this turn.
+    pub fn with_disclosure(mut self, disclosure: ToolDisclosurePolicy) -> Self {
+        self.disclosure = disclosure;
+        self
+    }
+
+    /// Set the specialist coordination mode (`Delegate` or `Inline`).
+    pub fn with_coordination_mode(mut self, mode: CoordinationMode) -> Self {
+        self.coordination_mode = mode;
         self
     }
 }
@@ -150,6 +191,12 @@ impl Default for TurnConfig {
             default_tool_timeout: Duration::from_secs(30),
             permission_policy: PermissionPolicy::Interactive,
             ref_reader: None,
+            ref_store: None,
+            max_total_tokens: None,
+            max_session_cost: None,
+            cost_per_1k_tokens: None,
+            disclosure: ToolDisclosurePolicy::default(),
+            coordination_mode: CoordinationMode::default(),
         }
     }
 }
@@ -174,6 +221,8 @@ pub async fn run_turn(
     let mut total_usage = Usage::default();
     let mut current_round = 1u32;
     let mut error_counts: HashMap<String, (String, u32)> = HashMap::new();
+    let mut active_tools: HashSet<String> = HashSet::new();
+    let mut turn_tainted = false;
 
     // 1. Write-ahead persist user message. Image attachment parts ride along in the message
     // content (serde `MessagePart` JSON) so resumed sessions replay them faithfully.
@@ -205,8 +254,6 @@ pub async fn run_turn(
         compacted: false,
     };
 
-    let tool_specs = tools.specs();
-
     loop {
         if cancel_token.is_cancelled() {
             turn_state = TurnState::Cancelling {
@@ -226,13 +273,82 @@ pub async fn run_turn(
             TurnState::Requesting {
                 round,
                 attempt,
-                compacted: _,
+                compacted,
             } => {
                 if round > config.max_rounds {
                     let outcome = TurnOutcome::RoundLimit {
                         limit: config.max_rounds,
                     };
                     turn_state = TurnState::Finished(outcome);
+                    continue;
+                }
+
+                if let Some(max_tokens) = config.max_total_tokens {
+                    if total_usage.total_tokens() >= max_tokens {
+                        turn_state = TurnState::Finished(TurnOutcome::Failed {
+                            error: ChatErrorView {
+                                kind: "token_budget_exceeded".into(),
+                                message: format!(
+                                    "turn token budget exceeded ({} >= {max_tokens})",
+                                    total_usage.total_tokens()
+                                ),
+                            },
+                        });
+                        continue;
+                    }
+                }
+
+                if let Some(max_cost) = config.max_session_cost {
+                    let spent = compute_session_cost(total_usage, config.cost_per_1k_tokens);
+                    if spent >= max_cost {
+                        turn_state = TurnState::Finished(TurnOutcome::Failed {
+                            error: ChatErrorView {
+                                kind: "cost_budget_exceeded".into(),
+                                message: format!(
+                                    "session cost budget exceeded ({spent} >= {max_cost})"
+                                ),
+                            },
+                        });
+                        continue;
+                    }
+                }
+
+                let (effective_tool_specs, catalog_index) =
+                    build_progressive_tool_view(tools, &config.disclosure, &active_tools);
+                let effective_system_prompt = match catalog_index {
+                    Some(index) => format!("{system_prompt}\n\n{index}"),
+                    None => system_prompt.to_string(),
+                };
+
+                let budget = ContextBudget::for_window(provider.context_window());
+                let did_compact = compact_tool_history(
+                    &mut history,
+                    &effective_system_prompt,
+                    &effective_tool_specs,
+                    budget,
+                    session_id,
+                    config.ref_store.as_deref(),
+                    Utc::now(),
+                );
+                let _was_compacted = compacted || did_compact;
+
+                let messages = history_to_chat_messages(&history);
+                let est_tokens = estimate_request_tokens(
+                    &effective_system_prompt,
+                    &effective_tool_specs,
+                    &messages,
+                );
+                if est_tokens > budget.input_limit() {
+                    turn_state = TurnState::Finished(TurnOutcome::Failed {
+                        error: ChatErrorView {
+                            kind: "context_budget_exceeded".into(),
+                            message: format!(
+                                "request (~{est_tokens} tokens) exceeds model context budget ({} / {})",
+                                budget.input_limit(),
+                                budget.context_window
+                            ),
+                        },
+                    });
                     continue;
                 }
 
@@ -243,60 +359,10 @@ pub async fn run_turn(
                     })
                     .await;
 
-                // Build LLM ChatRequest from history
-                let messages: Vec<ChatMessage> = history
-                    .iter()
-                    .map(|pm| {
-                        let role = match pm.role.as_str() {
-                            "user" => ChatRole::User,
-                            "assistant" => ChatRole::Assistant,
-                            "tool" => ChatRole::Tool,
-                            _ => ChatRole::System,
-                        };
-                        let text = pm
-                            .content
-                            .get("text")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .to_string();
-                        let mut msg = ChatMessage {
-                            role,
-                            content: text,
-                            tool_calls: Vec::new(),
-                            tool_call_id: None,
-                            parts: Vec::new(),
-                        };
-                        if let Some(atts) = pm.content.get("attachments").and_then(|v| v.as_array())
-                        {
-                            for att in atts {
-                                if let Ok(part) = serde_json::from_value::<MessagePart>(att.clone())
-                                {
-                                    msg.parts.push(part);
-                                }
-                            }
-                        }
-                        if let Some(tc_array) =
-                            pm.content.get("tool_calls").and_then(|v| v.as_array())
-                        {
-                            for tc in tc_array {
-                                if let Ok(parsed_tc) =
-                                    serde_json::from_value::<LlmToolCall>(tc.clone())
-                                {
-                                    msg.tool_calls.push(parsed_tc);
-                                }
-                            }
-                        }
-                        if let Some(cid) = pm.content.get("tool_call_id").and_then(|v| v.as_str()) {
-                            msg.tool_call_id = Some(cid.to_string());
-                        }
-                        msg
-                    })
-                    .collect();
-
                 let req = ChatRequest {
                     messages,
-                    system_prompt: Some(system_prompt.to_string()),
-                    tools: tool_specs.clone(),
+                    system_prompt: Some(effective_system_prompt.clone()),
+                    tools: effective_tool_specs.clone(),
                     temperature: None,
                     max_tokens: None,
                 };
@@ -464,7 +530,7 @@ pub async fn run_turn(
                                 turn_state = TurnState::Requesting {
                                     round,
                                     attempt: attempt + 1,
-                                    compacted: false,
+                                    compacted: _was_compacted,
                                 };
                                 continue;
                             } else {
@@ -505,6 +571,8 @@ pub async fn run_turn(
                             thinking: accumulated_thinking,
                             stop_reason: stream_stop_reason,
                             usage: stream_usage,
+                            effective_system_prompt,
+                            effective_tools: effective_tool_specs,
                         };
                     }
                     Err(err) => {
@@ -521,7 +589,7 @@ pub async fn run_turn(
                             turn_state = TurnState::Requesting {
                                 round,
                                 attempt: attempt + 1,
-                                compacted: false,
+                                compacted: _was_compacted,
                             };
                         } else {
                             turn_state = TurnState::Finished(TurnOutcome::Failed {
@@ -543,11 +611,18 @@ pub async fn run_turn(
                 thinking,
                 stop_reason,
                 usage,
+                effective_system_prompt,
+                effective_tools,
             } => {
-                // Compute canonical request hash (§5.8)
+                // Compute canonical request hash (§5.8) over the exact prompt and tool schemas sent.
                 let msgs_json = serde_json::to_value(&history).unwrap_or(Value::Null);
                 let opts_json = serde_json::json!({ "model": provider.model_name() });
-                let req_hash = hash_request(system_prompt, &tool_specs, &msgs_json, &opts_json);
+                let req_hash = hash_request(
+                    &effective_system_prompt,
+                    &effective_tools,
+                    &msgs_json,
+                    &opts_json,
+                );
 
                 let next_seq = (history.len() as u64) + 1;
                 let mut content = serde_json::json!({
@@ -619,11 +694,8 @@ pub async fn run_turn(
 
                     let call_id = CallId::new(call.id.clone());
                     let tool_name = call.name.clone();
-                    let input_val: Value =
-                        serde_json::from_str(&call.arguments).unwrap_or(Value::Null);
 
                     let chat_tool = tools.get(&tool_name);
-
                     if chat_tool.is_none() {
                         let err_msg = format!("Unknown tool `{tool_name}`");
                         let _ = event_tx
@@ -641,24 +713,123 @@ pub async fn run_turn(
 
                         round_results.push(LlmToolResult {
                             call_id: call.id.clone(),
-                            output: err_msg,
+                            output: wrap_tool_result_envelope(
+                                &serde_json::json!({ "error": err_msg }),
+                                false,
+                            ),
                             is_error: true,
                         });
                         continue;
                     }
 
                     let tool = chat_tool.unwrap();
+                    let canonical_name = tool.spec().name.clone();
+                    let was_loaded = match &config.disclosure {
+                        ToolDisclosurePolicy::All => true,
+                        ToolDisclosurePolicy::Progressive { .. } => {
+                            let (visible, _) = build_progressive_tool_view(
+                                tools,
+                                &config.disclosure,
+                                &active_tools,
+                            );
+                            visible.iter().any(|s| s.name == canonical_name)
+                        }
+                    };
+                    active_tools.insert(canonical_name.clone());
+
+                    // Gap 0014: reject malformed / unparseable arguments instead of coercing to Value::Null.
+                    let input_val: Value = match serde_json::from_str::<Value>(&call.arguments) {
+                        Ok(v) => v,
+                        Err(parse_err) => {
+                            let err = ToolError::InvalidArguments {
+                                tool: canonical_name.clone(),
+                                message: parse_err.to_string(),
+                            };
+                            let err_msg = err.to_string();
+                            let _ = event_tx
+                                .send(SessionEvent::ToolFinished {
+                                    turn: turn_id,
+                                    call_id: call_id.clone(),
+                                    name: tool_name.clone(),
+                                    outcome: ToolOutcome::Error(err_msg.clone()),
+                                    elapsed_ms: 0,
+                                    display: None,
+                                    blocks: Vec::new(),
+                                    raw_output: None,
+                                })
+                                .await;
+
+                            round_results.push(LlmToolResult {
+                                call_id: call.id.clone(),
+                                output: wrap_tool_result_envelope(
+                                    &serde_json::json!({
+                                        "error": err_msg,
+                                        "schema_loaded": true,
+                                    }),
+                                    false,
+                                ),
+                                is_error: true,
+                            });
+                            continue;
+                        }
+                    };
+
+                    // Progressive disclosure: if `tantra_describe_tool` names a target tool, unlock
+                    // its full schema for subsequent rounds in this turn.
+                    if is_describe_tool_name(&tool_name) || is_describe_tool_name(&canonical_name) {
+                        if let Some(target) = extract_described_tool_name(&input_val) {
+                            if let Some(resolved) = tools.get(&target) {
+                                active_tools.insert(resolved.spec().name.clone());
+                            }
+                        }
+                    }
+
                     let traits = tool.traits();
-                    let plan = tool
-                        .plan(&input_val, &PlanContext::new(session_id.as_ref()))
-                        .unwrap_or_default();
+                    let plan = match tool.plan(&input_val, &PlanContext::new(session_id.as_ref())) {
+                        Ok(plan) => plan,
+                        Err(err) => {
+                            let msg = if !was_loaded {
+                                format!(
+                                    "Tool `{canonical_name}` schema loaded into context ({err}); retry with valid arguments."
+                                )
+                            } else {
+                                err.to_string()
+                            };
+                            let _ = event_tx
+                                .send(SessionEvent::ToolFinished {
+                                    turn: turn_id,
+                                    call_id: call_id.clone(),
+                                    name: tool_name.clone(),
+                                    outcome: ToolOutcome::Error(msg.clone()),
+                                    elapsed_ms: 0,
+                                    display: None,
+                                    blocks: Vec::new(),
+                                    raw_output: None,
+                                })
+                                .await;
+
+                            round_results.push(LlmToolResult {
+                                call_id: call.id.clone(),
+                                output: wrap_tool_result_envelope(
+                                    &serde_json::json!({ "error": msg }),
+                                    false,
+                                ),
+                                is_error: true,
+                            });
+                            continue;
+                        }
+                    };
 
                     let effective_risk = plan.risk_override.unwrap_or(traits.risk);
+                    let is_untrusted =
+                        traits.untrusted_output || effective_risk == ToolRisk::External;
 
-                    // Permission check
+                    // Permission check (with Gap 0014 taint tracking: once any untrusted external
+                    // tool has run in this turn, mutating tools must re-confirm and cannot use session grants).
                     let is_trade =
                         traits.risk == ToolRisk::Trade || effective_risk == ToolRisk::Trade;
-                    let per_call = is_trade || plan.confirm_each_call;
+                    let taint_blocks_grant = turn_tainted && effective_risk != ToolRisk::ReadOnly;
+                    let per_call = is_trade || plan.confirm_each_call || taint_blocks_grant;
                     let needs_prompt = per_call
                         || match traits.confirm {
                             ConfirmOverride::Always => true,
@@ -672,7 +843,10 @@ pub async fn run_turn(
                     let permitted = if needs_prompt {
                         match &config.permission_policy {
                             PermissionPolicy::NonInteractive { allow } => {
-                                !is_trade && allow.contains(&tool_name)
+                                !is_trade
+                                    && !taint_blocks_grant
+                                    && (allow.contains(&tool_name)
+                                        || allow.contains(&canonical_name))
                             }
                             PermissionPolicy::Interactive => {
                                 let (resp_tx, resp_rx) = oneshot::channel();
@@ -719,7 +893,10 @@ pub async fn run_turn(
 
                                         round_results.push(LlmToolResult {
                                             call_id: call.id.clone(),
-                                            output: format!("Execution denied: {reason}"),
+                                            output: wrap_tool_result_envelope(
+                                                &serde_json::json!({ "denied": reason }),
+                                                false,
+                                            ),
                                             is_error: true,
                                         });
                                         continue;
@@ -746,7 +923,12 @@ pub async fn run_turn(
 
                                         round_results.push(LlmToolResult {
                                             call_id: call.id.clone(),
-                                            output: "Permission prompt was dismissed".into(),
+                                            output: wrap_tool_result_envelope(
+                                                &serde_json::json!({
+                                                    "denied": "Permission prompt was dismissed"
+                                                }),
+                                                false,
+                                            ),
                                             is_error: true,
                                         });
                                         continue;
@@ -774,7 +956,12 @@ pub async fn run_turn(
 
                         round_results.push(LlmToolResult {
                             call_id: call.id.clone(),
-                            output: "Execution denied by automated policy".into(),
+                            output: wrap_tool_result_envelope(
+                                &serde_json::json!({
+                                    "denied": "Execution denied by automated policy"
+                                }),
+                                false,
+                            ),
                             is_error: true,
                         });
                         continue;
@@ -824,19 +1011,18 @@ pub async fn run_turn(
 
                     let elapsed_ms = start_time.elapsed().as_millis() as u64;
 
+                    if is_untrusted {
+                        turn_tainted = true;
+                    }
+
                     match exec_res {
                         Ok(output) => {
                             let bounded_output = bound_json_payload(&output.payload);
-                            let mut payload_str =
-                                serde_json::to_string(&output.payload).unwrap_or_default();
-                            if payload_str.len() > MAX_TOOL_OUTPUT_BYTES {
-                                let end = utf8_prefix_end(&payload_str, MAX_TOOL_OUTPUT_BYTES);
-                                payload_str.truncate(end);
-                                payload_str.push_str("\n[truncated: content exceeded 64 KiB]");
-                            }
+                            let payload_json_str = serde_json::to_string(&bounded_output)
+                                .unwrap_or_else(|_| "{}".into());
 
                             let outcome = if output.is_error() {
-                                ToolOutcome::Error(payload_str.clone())
+                                ToolOutcome::Error(payload_json_str.clone())
                             } else {
                                 ToolOutcome::Success
                             };
@@ -848,18 +1034,19 @@ pub async fn run_turn(
                                     name: tool_name.clone(),
                                     outcome,
                                     elapsed_ms,
-                                    display: Some(ToolDisplay::Text(payload_str.clone())),
+                                    display: Some(ToolDisplay::Text(payload_json_str)),
                                     blocks: crate::event::resolve_display_blocks(
                                         &output.payload,
                                         config.ref_reader.as_deref(),
                                     ),
-                                    raw_output: Some(bounded_output),
+                                    raw_output: Some(bounded_output.clone()),
                                 })
                                 .await;
 
+                            let envelope = wrap_tool_result_envelope(&bounded_output, is_untrusted);
                             round_results.push(LlmToolResult {
                                 call_id: call.id.clone(),
-                                output: payload_str,
+                                output: envelope,
                                 is_error: output.is_error(),
                             });
                         }
@@ -896,14 +1083,19 @@ pub async fn run_turn(
 
                             round_results.push(LlmToolResult {
                                 call_id: call.id.clone(),
-                                output: err_str,
+                                output: wrap_tool_result_envelope(
+                                    &serde_json::json!({ "error": err_str }),
+                                    is_untrusted,
+                                ),
                                 is_error: true,
                             });
                         }
                     }
                 }
 
-                if matches!(turn_state, TurnState::Cancelling { .. }) {
+                if matches!(turn_state, TurnState::Cancelling { .. })
+                    || matches!(turn_state, TurnState::Finished(_))
+                {
                     continue;
                 }
 
