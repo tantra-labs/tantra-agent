@@ -3,25 +3,46 @@
 //! Persists jobs at a caller-supplied SQLite URL. Job specs and results are stored
 //! as JSON; queryable fields are denormalized into columns.
 
+use chrono::{DateTime, Utc};
 use sqlx::Row as _;
 
+use crate::jobs::scheduler::Clock;
 use crate::jobs::spec::{Job, JobId, JobResult, JobSpec, JobStatus};
 use crate::jobs::store::{JobStore, JobStoreError};
 
 /// SQLite-backed job store.
 pub struct JobStoreSqlite {
     pool: sqlx::SqlitePool,
+    clock: Option<Clock>,
 }
 
 impl JobStoreSqlite {
     /// Connect to the SQLite database at `url` and run migrations.
+    ///
+    /// Uses epoch timestamps for `record_run` unless `connect_with_clock` or `record_run_at`
+    /// is used (zero wall-clock reads inside core).
     pub async fn connect(url: &str) -> Result<Self, JobStoreError> {
+        Self::connect_inner(url, None).await
+    }
+
+    /// Connect to the SQLite database at `url` with an injected deterministic clock.
+    pub async fn connect_with_clock(url: &str, clock: Clock) -> Result<Self, JobStoreError> {
+        Self::connect_inner(url, Some(clock)).await
+    }
+
+    async fn connect_inner(url: &str, clock: Option<Clock>) -> Result<Self, JobStoreError> {
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
             .connect(url)
             .await
             .map_err(|e| JobStoreError::unavailable(format!("connect: {e}")))?;
         Self::migrate(&pool).await?;
-        Ok(Self { pool })
+        Ok(Self { pool, clock })
+    }
+
+    fn current_time(&self) -> DateTime<Utc> {
+        self.clock
+            .as_ref()
+            .map_or(DateTime::<Utc>::UNIX_EPOCH, |clock| clock())
     }
 
     async fn migrate(pool: &sqlx::SqlitePool) -> Result<(), JobStoreError> {
@@ -232,13 +253,22 @@ impl JobStore for JobStoreSqlite {
     }
 
     async fn record_run(&self, id: &JobId, result: &JobResult) -> Result<(), JobStoreError> {
+        self.record_run_at(id, result, self.current_time()).await
+    }
+
+    async fn record_run_at(
+        &self,
+        id: &JobId,
+        result: &JobResult,
+        now: DateTime<Utc>,
+    ) -> Result<(), JobStoreError> {
         let result_json = serde_json::to_string(result)
             .map_err(|e| JobStoreError::Corrupt(format!("serialize result: {e}")))?;
-        let now = chrono::Utc::now().to_rfc3339();
+        let now_iso = now.to_rfc3339();
         let result =
             sqlx::query(r#"UPDATE jobs SET last_run = ?2, last_result = ?3 WHERE id = ?1"#)
                 .bind(id)
-                .bind(&now)
+                .bind(&now_iso)
                 .bind(&result_json)
                 .execute(&self.pool)
                 .await

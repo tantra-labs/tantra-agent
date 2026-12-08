@@ -4,10 +4,14 @@
 //! Moved out of `src/ref_store.rs` per the Parallel Test Directory Rule
 //! (`tantra-agent/docs/plans/0008`, gap 0001) — all tests use the public API.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
+
+use chrono::{DateTime, Duration, Utc};
 use serde_json::json;
 use tantra_agent_core::{
-    DataReferenceStore, DisplayBlock, MAX_CHART_SERIES_POINTS, RefReader, TantraResultEnvelope,
-    extract_chart_series,
+    DataReferenceStore, DisplayBlock, MAX_CHART_SERIES_POINTS, RefReader, SessionId,
+    TantraResultEnvelope, extract_chart_series,
 };
 
 #[test]
@@ -130,4 +134,74 @@ fn chart_display_block_series_round_trips_and_defaults_cleanly() {
         decoded.blocks.as_slice(),
         [DisplayBlock::Chart { series, .. }] if series.len() == 2 && series[0].1 == "1000.00"
     ));
+}
+
+#[test]
+fn session_scoped_ref_isolates_callers_expires_and_bounds_capacity() {
+    let store = Arc::new(DataReferenceStore::new().with_max_entries(2));
+    let session_a = SessionId::new();
+    let session_b = SessionId::new();
+    let t0 = DateTime::<Utc>::from_timestamp(1_700_000_000, 0).expect("t0");
+    let ttl = Duration::seconds(60);
+
+    let uri_a = store.export_in_session(Some(session_a), "k1", json!({"secret": "a"}), t0, ttl);
+    // Session A resolves before expiry.
+    assert!(
+        store
+            .resolve_in_session(Some(session_a), &uri_a, t0 + Duration::seconds(30))
+            .is_some()
+    );
+    // Session B and unscoped callers must not see session A's ref.
+    assert!(
+        store
+            .resolve_in_session(Some(session_b), &uri_a, t0 + Duration::seconds(10))
+            .is_none()
+    );
+    assert!(store.resolve_in_session(None, &uri_a, t0).is_none());
+    assert!(store.resolve(&uri_a).is_none());
+
+    // Scoped RefReader obeys injected clock & expiry.
+    let tick = Arc::new(AtomicI64::new(1_700_000_010));
+    let tick_c = Arc::clone(&tick);
+    let clock = Arc::new(move || {
+        DateTime::<Utc>::from_timestamp(tick_c.load(Ordering::SeqCst), 0).expect("ts")
+    });
+    let reader = store.scoped_reader(session_a, clock);
+    assert!(reader.resolve(&uri_a).is_some());
+    tick.store(1_700_000_060, Ordering::SeqCst);
+    assert!(reader.resolve(&uri_a).is_none());
+
+    // Writing at t1 prunes expired entry and bounds total capacity to max_entries = 2.
+    let t1 = t0 + Duration::seconds(100);
+    let u1 = store.export_in_session(Some(session_b), "b1", json!(1), t1, ttl);
+    let u2 = store.export_in_session(
+        Some(session_b),
+        "b2",
+        json!(2),
+        t1 + Duration::seconds(1),
+        ttl,
+    );
+    let u3 = store.export_in_session(
+        Some(session_b),
+        "b3",
+        json!(3),
+        t1 + Duration::seconds(2),
+        ttl,
+    );
+    assert_eq!(store.len(), 2);
+    assert!(
+        store
+            .resolve_in_session(Some(session_b), &u1, t1 + Duration::seconds(2))
+            .is_none()
+    );
+    assert!(
+        store
+            .resolve_in_session(Some(session_b), &u2, t1 + Duration::seconds(2))
+            .is_some()
+    );
+    assert!(
+        store
+            .resolve_in_session(Some(session_b), &u3, t1 + Duration::seconds(2))
+            .is_some()
+    );
 }

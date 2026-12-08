@@ -8,9 +8,9 @@ pub mod specialists;
 
 pub use persona::AgentPersona;
 pub use render::{
-    DEFAULT_CHAT_BASE_PROMPT, format_day_date_prefix, render_date_section,
-    render_memory_profile_section, render_trading_decision_system_prompt, render_turn_notice,
-    render_turn_recalled_memory,
+    DEFAULT_CHAT_BASE_PROMPT, TOOL_RESULT_TRUST_CONTRACT, format_day_date_prefix,
+    render_date_section, render_memory_profile_section, render_trading_decision_system_prompt,
+    render_turn_notice, render_turn_recalled_memory,
 };
 pub use specialists::{prompt_by_name, render_prompt, specialist_by_id, specialist_specs};
 
@@ -20,6 +20,10 @@ use std::fmt;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+
+/// Default version tag included in versioned replay keys so template edits
+/// invalidate stale prompt-cache/replay entries (plan 0021 Phase C4).
+pub const PROMPT_TEMPLATE_VERSION: &str = "v2";
 
 /// A 32-byte cryptographic SHA-256 digest of a prompt payload.
 #[derive(
@@ -31,6 +35,11 @@ impl PromptHash {
     /// Compute the SHA-256 hash of a prompt string.
     pub fn compute(prompt: &str) -> Self {
         Self(compute_prompt_hash(prompt))
+    }
+
+    /// Compute a replay-safe SHA-256 hash parameterized by `template_version`.
+    pub fn compute_versioned(template_version: &str, prompt: &str) -> Self {
+        Self(compute_versioned_prompt_hash(template_version, prompt))
     }
 
     /// Return lowercase hex string representation.
@@ -53,6 +62,20 @@ impl fmt::Display for PromptHash {
 /// Compute the raw 32-byte SHA-256 digest of a prompt text string.
 pub fn compute_prompt_hash(prompt: &str) -> [u8; 32] {
     let mut hasher = Sha256::new();
+    hasher.update(prompt.as_bytes());
+    let result = hasher.finalize();
+    let mut arr = [0u8; 32];
+    arr.copy_from_slice(&result);
+    arr
+}
+
+/// Compute a 32-byte SHA-256 digest over `(template_version, prompt)` so template
+/// revisions are part of the deterministic replay key.
+pub fn compute_versioned_prompt_hash(template_version: &str, prompt: &str) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(b"tantra-prompt-v:");
+    hasher.update(template_version.as_bytes());
+    hasher.update(b"\n");
     hasher.update(prompt.as_bytes());
     let result = hasher.finalize();
     let mut arr = [0u8; 32];
@@ -97,6 +120,15 @@ impl PromptTemplate {
     /// Replace single `{{context}}` variable.
     pub fn render(&self, ctx: &str) -> String {
         self.body.replace("{{context}}", ctx)
+    }
+
+    /// Compute the versioned replay hash for this template rendered with `ctx`.
+    pub fn replay_hash(&self, template_version: &str, ctx: &str) -> PromptHash {
+        let rendered = self.render(ctx);
+        PromptHash::compute_versioned(
+            template_version,
+            &format!("template:{}:{}", self.name, rendered),
+        )
     }
 
     /// Render template with arbitrary key-value mappings.

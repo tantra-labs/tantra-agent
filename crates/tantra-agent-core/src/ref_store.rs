@@ -11,16 +11,26 @@
 //! contract `"exact_decimal_zero_floats"`).
 
 use std::collections::HashMap;
+use std::fmt;
 use std::sync::{Arc, RwLock};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::jobs::scheduler::Clock;
+use crate::ports::SessionId;
+
 /// Maximum number of `(timestamp_sec, decimal_string)` points attached inline
 /// when resolving a `DisplayBlock::Chart` reference for chat clients.
 pub const MAX_CHART_SERIES_POINTS: usize = 500;
+
+/// Default maximum number of cached entries kept in [`DataReferenceStore`].
+pub const MAX_REF_STORE_ENTRIES: usize = 2048;
+
+/// Default TTL in seconds for cached references when using `export` or default TTLs.
+pub const DEFAULT_REF_TTL_SECS: i64 = 1800;
 
 /// Read-only port for resolving `$tantra/ref/...` URIs cached by tools.
 pub trait RefReader: Send + Sync {
@@ -37,54 +47,191 @@ pub struct RefEntry {
     pub data: Value,
     /// Size of the serialised payload in bytes (for telemetry / cap checks).
     pub size_bytes: usize,
-    /// Creation timestamp.
+    /// Creation timestamp (injected via caller or clock).
     pub created_at: DateTime<Utc>,
+    /// Owning chat / MCP session, if scoped to a session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionId>,
+    /// Expiration timestamp; resolved entries must satisfy `now < expires_at`.
+    pub expires_at: DateTime<Utc>,
 }
 
-/// In-memory Arrow/SQLite-backed ephemeral cache keyed by
-/// `$tantra/ref/<reference_id>`.
+/// In-memory ephemeral cache keyed by `$tantra/ref/<reference_id>`.
 ///
-/// `export` persists a payload and returns its reference URI;
-/// `resolve` rehydrates a previously-exported payload by URI.
-#[derive(Debug, Default, Clone)]
+/// Supports session-scoped writes (`export_in_session`) and session-isolated reads
+/// (`resolve_in_session`), automatic expiration, and bounded capacity.
+#[derive(Clone)]
 pub struct DataReferenceStore {
     inner: Arc<RwLock<HashMap<String, RefEntry>>>,
+    clock: Option<Clock>,
+    max_entries: usize,
+    default_ttl: Duration,
+}
+
+impl fmt::Debug for DataReferenceStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DataReferenceStore")
+            .field("len", &self.len())
+            .field("max_entries", &self.max_entries)
+            .field("default_ttl_secs", &self.default_ttl.num_seconds())
+            .field("has_clock", &self.clock.is_some())
+            .finish()
+    }
+}
+
+impl Default for DataReferenceStore {
+    fn default() -> Self {
+        Self {
+            inner: Arc::new(RwLock::new(HashMap::new())),
+            clock: None,
+            max_entries: MAX_REF_STORE_ENTRIES,
+            default_ttl: Duration::seconds(DEFAULT_REF_TTL_SECS),
+        }
+    }
 }
 
 impl DataReferenceStore {
-    /// Create an empty reference store.
+    /// Create an empty reference store with default capacity and no wall-clock calls.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Persist `data` under `reference_id` and return its reference URI
+    /// Create an empty reference store backed by an injected deterministic clock.
+    pub fn with_clock(clock: Clock) -> Self {
+        Self {
+            clock: Some(clock),
+            ..Self::default()
+        }
+    }
+
+    /// Override the maximum number of retained entries before oldest-entry eviction.
+    pub fn with_max_entries(mut self, max_entries: usize) -> Self {
+        self.max_entries = max_entries.max(1);
+        self
+    }
+
+    /// Override the default entry TTL used by [`Self::export`].
+    pub fn with_default_ttl(mut self, ttl: Duration) -> Self {
+        self.default_ttl = ttl.max(Duration::seconds(1));
+        self
+    }
+
+    fn current_time(&self) -> DateTime<Utc> {
+        self.clock
+            .as_ref()
+            .map_or(DateTime::<Utc>::UNIX_EPOCH, |clock| clock())
+    }
+
+    /// Persist `data` under `reference_id` without a session scope and return its reference URI
     /// (`$tantra/ref/<reference_id>`).
+    ///
+    /// Uses the injected clock (or epoch when unclocked, zero wall-clock reads inside core).
     pub fn export(&self, reference_id: impl Into<String>, data: Value) -> String {
+        let now = self.current_time();
+        self.export_in_session(None, reference_id, data, now, self.default_ttl)
+    }
+
+    /// Persist `data` scoped to `session` under `reference_id` at `now` with `ttl`.
+    ///
+    /// Prunes expired entries on write and enforces [`Self::max_entries`] by evicting the
+    /// oldest entry when capacity would be exceeded.
+    pub fn export_in_session(
+        &self,
+        session: Option<SessionId>,
+        reference_id: impl Into<String>,
+        data: Value,
+        now: DateTime<Utc>,
+        ttl: Duration,
+    ) -> String {
         let reference_id = reference_id.into();
         let uri = format!("$tantra/ref/{reference_id}");
         let serialised = serde_json::to_string(&data).unwrap_or_default();
+        let expires_at = now + ttl;
         let entry = RefEntry {
             uri: uri.clone(),
             data,
             size_bytes: serialised.len(),
-            created_at: Utc::now(),
+            created_at: now,
+            session,
+            expires_at,
         };
-        self.inner.write().unwrap().insert(uri.clone(), entry);
+        let mut guard = self.inner.write().unwrap();
+        guard.retain(|_, existing| existing.expires_at > now);
+        guard.insert(uri.clone(), entry);
+        while guard.len() > self.max_entries {
+            let oldest_key = guard
+                .iter()
+                .min_by(|(ka, ea), (kb, eb)| {
+                    ea.created_at.cmp(&eb.created_at).then_with(|| ka.cmp(kb))
+                })
+                .map(|(k, _)| k.clone());
+            match oldest_key {
+                Some(k) => {
+                    guard.remove(&k);
+                }
+                None => break,
+            }
+        }
         uri
     }
 
-    /// Rehydrate a previously exported payload by its reference URI.
+    /// Rehydrate a previously exported unscoped payload by its reference URI at the store clock.
     ///
-    /// Returns `None` when the reference is unknown.
-    ///
-    /// Entries never expire and are not scoped to a session yet: see
-    /// tantra-agent/docs/gaps/0027-no-session-scoped-data-ref-producer.md.
+    /// Session-scoped entries are never returned to unscoped callers (`None`).
     pub fn resolve(&self, reference_uri: &str) -> Option<Value> {
-        self.inner
-            .read()
-            .unwrap()
-            .get(reference_uri)
-            .map(|entry| entry.data.clone())
+        let now = self.current_time();
+        self.resolve_in_session(None, reference_uri, now)
+    }
+
+    /// Rehydrate a previously exported payload if it has not expired at `now` and belongs to
+    /// `session` (or was exported unscoped).
+    ///
+    /// A reference exported with `Some(session_a)` cannot be resolved by `Some(session_b)` or
+    /// by an unscoped `None` caller.
+    pub fn resolve_in_session(
+        &self,
+        session: Option<SessionId>,
+        reference_uri: &str,
+        now: DateTime<Utc>,
+    ) -> Option<Value> {
+        let guard = self.inner.read().unwrap();
+        let entry = guard.get(reference_uri)?;
+        if entry.expires_at <= now {
+            return None;
+        }
+        match (entry.session, session) {
+            (Some(owner), Some(caller)) if owner == caller => Some(entry.data.clone()),
+            (Some(_), _) => None,
+            (None, _) => Some(entry.data.clone()),
+        }
+    }
+
+    /// Return metadata + payload for a resolved reference in `session` at `now`.
+    pub fn resolve_entry_in_session(
+        &self,
+        session: Option<SessionId>,
+        reference_uri: &str,
+        now: DateTime<Utc>,
+    ) -> Option<RefEntry> {
+        let guard = self.inner.read().unwrap();
+        let entry = guard.get(reference_uri)?;
+        if entry.expires_at <= now {
+            return None;
+        }
+        match (entry.session, session) {
+            (Some(owner), Some(caller)) if owner == caller => Some(entry.clone()),
+            (Some(_), _) => None,
+            (None, _) => Some(entry.clone()),
+        }
+    }
+
+    /// Build a [`RefReader`] bound to `session` and `clock` for downstream chart / view resolution.
+    pub fn scoped_reader(self: &Arc<Self>, session: SessionId, clock: Clock) -> Arc<dyn RefReader> {
+        Arc::new(ScopedRefReader {
+            store: Arc::clone(self),
+            session,
+            clock,
+        })
     }
 
     /// Return the number of entries currently cached.
@@ -105,6 +252,20 @@ impl DataReferenceStore {
     /// Iterate over all cached reference URIs (for discovery / introspection).
     pub fn uris(&self) -> Vec<String> {
         self.inner.read().unwrap().keys().cloned().collect()
+    }
+}
+
+struct ScopedRefReader {
+    store: Arc<DataReferenceStore>,
+    session: SessionId,
+    clock: Clock,
+}
+
+impl RefReader for ScopedRefReader {
+    fn resolve(&self, reference_uri: &str) -> Option<Value> {
+        let now = (self.clock)();
+        self.store
+            .resolve_in_session(Some(self.session), reference_uri, now)
     }
 }
 

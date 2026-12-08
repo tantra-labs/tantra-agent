@@ -1,19 +1,51 @@
 //! In-memory [`JobStore`] implementation for tests and as a fallback.
 
 use std::collections::HashMap;
+use std::fmt;
 use std::sync::{Arc, RwLock};
 
+use chrono::{DateTime, TimeZone, Utc};
+
+use crate::jobs::cron::IST;
+use crate::jobs::scheduler::Clock;
 use crate::jobs::spec::{Job, JobId, JobResult, JobSpec, JobStatus};
 use crate::jobs::store::{JobStore, JobStoreError};
 
+/// In-memory job store with an optional injected clock (zero wall-clock reads when unclocked).
 #[derive(Default, Clone)]
 pub struct InMemoryJobStore {
     jobs: Arc<RwLock<HashMap<JobId, Job>>>,
+    clock: Option<Clock>,
+}
+
+impl fmt::Debug for InMemoryJobStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("InMemoryJobStore")
+            .field("job_count", &self.jobs.read().unwrap().len())
+            .field("has_clock", &self.clock.is_some())
+            .finish()
+    }
 }
 
 impl InMemoryJobStore {
+    /// Construct an empty in-memory job store (timestamps default to epoch unless a clock or
+    /// `record_run_at` is used).
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Construct an empty in-memory job store using an injected deterministic clock.
+    pub fn with_clock(clock: Clock) -> Self {
+        Self {
+            jobs: Arc::new(RwLock::new(HashMap::new())),
+            clock: Some(clock),
+        }
+    }
+
+    fn current_time(&self) -> DateTime<Utc> {
+        self.clock
+            .as_ref()
+            .map_or(DateTime::<Utc>::UNIX_EPOCH, |clock| clock())
     }
 }
 
@@ -63,10 +95,19 @@ impl JobStore for InMemoryJobStore {
     }
 
     async fn record_run(&self, id: &JobId, result: &JobResult) -> Result<(), JobStoreError> {
+        self.record_run_at(id, result, self.current_time()).await
+    }
+
+    async fn record_run_at(
+        &self,
+        id: &JobId,
+        result: &JobResult,
+        now: DateTime<Utc>,
+    ) -> Result<(), JobStoreError> {
         let mut jobs = self.jobs.write().unwrap();
         match jobs.get_mut(id) {
             Some(j) => {
-                j.last_run = Some(now_iso());
+                j.last_run = Some(format_ist_iso(now));
                 j.last_result = Some(result.clone());
                 Ok(())
             }
@@ -86,11 +127,9 @@ impl JobStore for InMemoryJobStore {
     }
 }
 
-/// Current RFC3339 IST timestamp (used by the in-memory store).
-pub(crate) fn now_iso() -> String {
-    use crate::jobs::cron::IST;
-    use chrono::TimeZone;
-    IST.timestamp_opt(chrono::Utc::now().timestamp(), 0)
+/// Format a caller-supplied timestamp as RFC3339 IST (zero wall-clock reads).
+pub(crate) fn format_ist_iso(now: DateTime<Utc>) -> String {
+    IST.timestamp_opt(now.timestamp(), 0)
         .single()
         .expect("valid IST")
         .to_rfc3339()

@@ -11,11 +11,12 @@ pub use user::UserMemory;
 
 use std::sync::Arc;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
 use serde::{Deserialize, Serialize};
 
+use crate::jobs::scheduler::Clock;
 use crate::ports::{
     MemoryId, MemoryKind, MemoryOrigin, MemoryQuery, MemoryStore, NewMemory, SaveOutcome,
     ScoredMemory, StoreError,
@@ -75,12 +76,27 @@ impl MemoryFact {
 #[derive(Clone)]
 pub struct MemoryEngine {
     store: Arc<dyn MemoryStore>,
+    clock: Option<Clock>,
 }
 
 impl MemoryEngine {
     /// Wrap an existing [`MemoryStore`].
     pub fn new(store: Arc<dyn MemoryStore>) -> Self {
-        Self { store }
+        Self { store, clock: None }
+    }
+
+    /// Wrap an existing [`MemoryStore`] with an injected deterministic clock.
+    pub fn with_clock(store: Arc<dyn MemoryStore>, clock: Clock) -> Self {
+        Self {
+            store,
+            clock: Some(clock),
+        }
+    }
+
+    fn current_time(&self) -> DateTime<Utc> {
+        self.clock
+            .as_ref()
+            .map_or(DateTime::<Utc>::UNIX_EPOCH, |clock| clock())
     }
 
     /// Access the underlying store.
@@ -88,12 +104,24 @@ impl MemoryEngine {
         self.store.clone()
     }
 
-    /// Immediately insert a validated trader fact.
+    /// Immediately insert a validated trader fact at the engine's configured clock.
     pub async fn remember(
         &self,
         content: impl Into<String>,
         category: MemoryCategory,
         confidence: Decimal,
+    ) -> Result<MemoryId, StoreError> {
+        self.remember_at(content, category, confidence, self.current_time())
+            .await
+    }
+
+    /// Immediately insert a validated trader fact at caller-supplied timestamp `now`.
+    pub async fn remember_at(
+        &self,
+        content: impl Into<String>,
+        category: MemoryCategory,
+        confidence: Decimal,
+        now: DateTime<Utc>,
     ) -> Result<MemoryId, StoreError> {
         let content = content.into();
         let fact = MemoryFact {
@@ -101,7 +129,7 @@ impl MemoryEngine {
             content: content.clone(),
             category,
             confidence,
-            created_at: Utc::now().to_rfc3339(),
+            created_at: now.to_rfc3339(),
         };
         let outcome = self
             .store
@@ -185,6 +213,8 @@ impl MemoryEngine {
 
 impl std::fmt::Debug for MemoryEngine {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("MemoryEngine").finish()
+        f.debug_struct("MemoryEngine")
+            .field("has_clock", &self.clock.is_some())
+            .finish()
     }
 }

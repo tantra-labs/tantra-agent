@@ -3,6 +3,7 @@
 //! The port is intentionally free of concrete database types so the scheduler can
 //! be tested against an in-memory store and backed by SQLite in production.
 
+use chrono::{DateTime, Utc};
 use thiserror::Error;
 
 use crate::jobs::spec::{Job, JobId, JobResult, JobSpec, JobStatus};
@@ -50,8 +51,18 @@ pub trait JobStore: Send + Sync + 'static {
         next_run: Option<String>,
     ) -> Result<(), JobStoreError>;
 
-    /// Record the outcome of the most recent run.
+    /// Record the outcome of the most recent run using the store's configured clock.
     async fn record_run(&self, id: &JobId, result: &JobResult) -> Result<(), JobStoreError>;
+
+    /// Record the outcome of the most recent run using an explicit caller timestamp.
+    async fn record_run_at(
+        &self,
+        id: &JobId,
+        result: &JobResult,
+        _now: DateTime<Utc>,
+    ) -> Result<(), JobStoreError> {
+        self.record_run(id, result).await
+    }
 
     /// Increment the run counter and return the new value.
     async fn increment_runs(&self, id: &JobId) -> Result<u64, JobStoreError>;

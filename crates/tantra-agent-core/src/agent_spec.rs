@@ -1,6 +1,7 @@
 //! Specialist agent specs: data, not code paths (design 0005 §4.3).
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 /// Per-run budget for a specialist.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -18,6 +19,34 @@ pub struct AgentBudget {
 pub struct OutputContract {
     /// Schema identifier, e.g. `tantra_research::ResearchDossier`.
     pub schema_id: String,
+}
+
+impl OutputContract {
+    /// Strictly validate a parsed JSON output against this contract.
+    ///
+    /// Known domain schemas (such as `tantra_research::ResearchDossier`) are
+    /// deserialized into their canonical wire types; unknown schemas still fail
+    /// closed on non-object or empty JSON values.
+    pub fn validate_json(&self, value: &Value) -> Result<(), String> {
+        match self.schema_id.as_str() {
+            "tantra_research::ResearchDossier" => {
+                serde_json::from_value::<tantra_research::ResearchDossier>(value.clone())
+                    .map(|_| ())
+                    .map_err(|e| format!("invalid {}: {e}", self.schema_id))
+            }
+            _ => match value {
+                Value::Object(map) if !map.is_empty() => Ok(()),
+                Value::Object(_) => Err(format!(
+                    "output for {} cannot be an empty JSON object",
+                    self.schema_id
+                )),
+                _ => Err(format!(
+                    "output for {} must be a JSON object",
+                    self.schema_id
+                )),
+            },
+        }
+    }
 }
 
 /// One argument of an MCP prompt.

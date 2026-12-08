@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::sync::RwLock;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 
 use tantra_agent_core::memory::{MemoryCategory, MemoryEngine, MemoryFact};
@@ -239,4 +239,21 @@ async fn test_profile_budget() {
         .await
         .expect("profile");
     assert!(profile.total_count >= 1);
+}
+
+#[tokio::test]
+async fn test_memory_engine_with_clock_and_remember_at() {
+    let fixed = DateTime::<Utc>::from_timestamp(1_700_000_000, 0).expect("ts");
+    let clock = std::sync::Arc::new(move || fixed);
+    let eng = MemoryEngine::with_clock(std::sync::Arc::new(TestStore::default()), clock);
+    let id = eng
+        .remember_at(
+            "Avoid leveraged ETFs",
+            MemoryCategory::RiskRule,
+            Decimal::ONE,
+            fixed,
+        )
+        .await
+        .expect("remember_at");
+    assert_eq!(id, 0);
 }

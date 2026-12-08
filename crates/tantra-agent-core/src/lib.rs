@@ -1,12 +1,12 @@
 #![allow(clippy::result_large_err, clippy::collapsible_if)]
 
-//! # 本場・脳 tantra-agent-core
+//! # tantra-agent-core
 //!
 //! Core domain traits, closed decision parser, grounding checks, and verified indicator catalog.
 //!
 //! # Core Capabilities
 //! - Closed decision grammar parser with `serde(deny_unknown_fields)` enforcement.
-//! - Pre-trade price grounding checks against instrument [`tantra-core::PriceBand`] and price collars.
+//! - Pre-trade price grounding checks against instrument [`tantra_core::PriceBand`] and price collars.
 //! - Mandatory SEBI `algo_id` validation (`^[A-Z0-9_]{4,32}$`).
 //! - Integration with [`tantra_risk::RiskEngine`].
 //! - Verified mathematical [`IndicatorCatalog`] preventing hallucinations.
@@ -32,9 +32,11 @@ pub mod quant_ports;
 pub mod ref_store;
 pub mod result;
 pub mod run_jobs;
+pub mod screener_ports;
 pub mod strategy_loop;
 pub mod tool;
 pub mod tool_catalog;
+pub mod trade_plan_ports;
 pub mod view;
 
 pub use agent_spec::{AgentBudget, AgentSpec, OutputContract, SpecPrompt, SpecPromptArgument};
@@ -56,8 +58,9 @@ pub use ports::{
     StoreErrorKind,
 };
 pub use prompt::{
-    DefaultPromptBuilder, Placement, PromptAssembly, PromptBuilder, PromptHash, PromptSection,
-    PromptTemplate, compute_prompt_hash, default_assemble, hash_prompt_hex, sha256_hex,
+    DefaultPromptBuilder, PROMPT_TEMPLATE_VERSION, Placement, PromptAssembly, PromptBuilder,
+    PromptHash, PromptSection, PromptTemplate, TOOL_RESULT_TRUST_CONTRACT, compute_prompt_hash,
+    compute_versioned_prompt_hash, default_assemble, hash_prompt_hex, sha256_hex,
 };
 pub use quant_ports::{
     AllocationEnginePort, AllocationObjectiveSpec, AllocationProblem, MultiPeriodConfig,
@@ -65,13 +68,20 @@ pub use quant_ports::{
     QuantPortError, WeightBound,
 };
 pub use ref_store::{
-    DataReferenceStore, MAX_CHART_SERIES_POINTS, RefEntry, RefReader, extract_chart_series,
+    DEFAULT_REF_TTL_SECS, DataReferenceStore, MAX_CHART_SERIES_POINTS, MAX_REF_STORE_ENTRIES,
+    RefEntry, RefReader, extract_chart_series,
 };
 pub use result::{
     CodeDiffHunk, DisplayBlock, ExecutionMeta, MetricItem, ResultStatus, TantraResultEnvelope,
     ViewKind,
 };
 pub use run_jobs::{BacktestJobRequest, RunJobPort, SweepJobRequest};
+pub use screener_ports::{
+    AlertDigestPrefs, AlertEvent, AlertPresetInfo, AlertRule, AlertRuleCondition, AlertRulePort,
+    AlertRuleSpec, AlertRuleUpdate, InstrumentClassification, QvmScore, ResearchPortError,
+    ScreenCatalogEntry, ScreenerPort, UnavailableScreenerPort, UniversePort, UniverseResolveResult,
+    Watchlist, WatchlistPort,
+};
 pub use strategy_loop::{
     SceneAnnotateRequest, StrategyHedgeRequest, StrategyLoopBounds, StrategyLoopEvalRequest,
     StrategyLoopPort, StrategyLoopPortError, StrategyLoopPortErrorKind, StrategyLoopSweepRequest,
@@ -79,4 +89,8 @@ pub use strategy_loop::{
 };
 pub use tool::{ToolCall, ToolError, ToolOutput, ToolSpec};
 pub use tool_catalog::{CatalogEntry, ToolOrigin, UnifiedToolCatalog};
+pub use trade_plan_ports::{
+    PatternPort, PatternScanRequest, TradePlanOverrides, TradePlanPort, TradePlanPresetInfo,
+    TradePlanRequest, UnavailableTradePlanPort,
+};
 pub use view::{PresentViewRequest, ViewError, present_view};

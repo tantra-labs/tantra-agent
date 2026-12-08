@@ -106,7 +106,7 @@ impl JobScheduler<AutoApproveGate> {
 }
 
 impl<G: ApprovalGate> JobScheduler<G> {
-    /// Construct a scheduler with the given approval gate and real clock.
+    /// Construct a scheduler with the given approval gate and clock.
     pub fn with_clock(gate: G, clock: Clock) -> Self {
         Self { gate, clock }
     }
@@ -221,15 +221,16 @@ impl<G: ApprovalGate> JobScheduler<G> {
     }
 
     /// Record that `id` has finished executing with `result`, advance its `next_run`,
-    /// and increment its run counter.
+    /// and increment its run counter using `self.clock`.
     pub async fn record_execution(
         &self,
         store: &dyn JobStore,
         id: &JobId,
         result: &JobResult,
     ) -> Result<(), JobError> {
+        let now = (self.clock)();
         store
-            .record_run(id, result)
+            .record_run_at(id, result, now)
             .await
             .map_err(|e| JobError::Store(e.to_string()))?;
         let new_runs = store

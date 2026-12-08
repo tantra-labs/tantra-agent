@@ -313,3 +313,22 @@ fn test_job_spec_new_at_stamps_supplied_time() {
     assert_eq!(a.created_at, now.to_rfc3339());
     assert_eq!(a.created_at, b.created_at);
 }
+
+#[tokio::test]
+async fn test_in_memory_store_uses_injected_clock_deterministically() {
+    let fixed = at_ist(2026, 11, 9, 9, 30);
+    let clock = std::sync::Arc::new(move || fixed);
+    let store = InMemoryJobStore::with_clock(clock);
+    let spec = JobSpec::new_at("det1", "deterministic", fixed);
+    store.create_job(&spec).await.expect("create");
+    store
+        .record_run(&"det1".to_string(), &JobResult::Success)
+        .await
+        .expect("record run");
+    let job = store
+        .get_job(&"det1".to_string())
+        .await
+        .expect("get")
+        .expect("job");
+    assert_eq!(job.last_run.as_deref(), Some("2026-11-09T09:30:00+05:30"));
+}
