@@ -21,6 +21,7 @@ Per workspace rule `.agents/rules/gap-tracking.md`:
 | [0025](0025-agent-spec-delegation-and-coordination-mode.md) | `AgentSpec` specialists are prompts only: no `DelegateTool` / `CoordinationMode` / allowlist enforcement | `tantra-agent-chat`, `tantra-agent-acp`, `tantra-runtime` (medium; plan `0022` B2 follow-up, design 0005 P3) |
 | [0027](0027-no-session-scoped-data-ref-producer.md) | No production producer of data refs (`tantra_read_result` refs are promised but never exported); `DataReferenceStore` is shared across sessions/callers and never expires (high; blocks tantra-runtime gap 0049) | `tantra-agent-core` `ref_store.rs`, `tantra-agent-mcp` `server.rs` |
 | [0028](0028-acp-prompt-images-and-tool-io.md) | ACP `session/prompt` drops image blocks; tool updates carry no `rawInput`/`rawOutput` (medium; consumer `tantra-ui-web` gap 0089) | `tantra-agent-acp` `agent.rs` |
+| [0029](0029-calendar-reader-adapter-and-dossier-display-fields.md) | `CalendarReader` not an adapter over core `TradingCalendar`; dossier producers omit core 0013 display fields | `tantra-agent-chat-tools`, dossier producers (medium; plan 0026) |
 
 ## Closed Gaps
 
