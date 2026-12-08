@@ -40,6 +40,7 @@ tantra-agent-chat = { path = "crates/tantra-agent-chat" }
 tantra-agent-chat-tools = { path = "crates/tantra-agent-chat-tools" }
 tantra-agent-acp = { path = "crates/tantra-agent-acp" }
 tantra-core = { path = "../tantra-core" }
+tantra-research = { path = "../tantra-core/crates/tantra-research" }
 tantra-risk = { path = "../tantra-risk" }
 tantra-ledger = { path = "../tantra-ledger/crates/tantra-ledger" }
 tantra-market-core = { path = "../tantra-market/crates/tantra-market-core" }

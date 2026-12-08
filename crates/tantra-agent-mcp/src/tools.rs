@@ -874,7 +874,7 @@ pub fn list_tool_definitions() -> Vec<serde_json::Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "dossier": serde_json::to_value(schemars::schema_for!(tantra_core::ResearchDossier))
+                    "dossier": serde_json::to_value(schemars::schema_for!(tantra_research::ResearchDossier))
                         .unwrap_or_else(|_| json!({"type": "object"}))
                 },
                 "required": ["dossier"],

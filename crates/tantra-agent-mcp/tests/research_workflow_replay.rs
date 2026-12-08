@@ -21,7 +21,8 @@ use tantra_agent_core::{
 };
 use tantra_agent_llm::ScriptedFakeLlm;
 use tantra_agent_mcp::{McpServer, RpcMessage, register_quant_chat_tools};
-use tantra_core::{DossierId, InstrumentId, ResearchDossier, UseCaseKind};
+use tantra_core::InstrumentId;
+use tantra_research::{DossierId, ResearchDossier, UseCaseKind};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::Mutex;
 

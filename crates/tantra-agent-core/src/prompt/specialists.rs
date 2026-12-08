@@ -59,7 +59,7 @@ fn build(
             wall_clock_secs: budget.2,
         },
         output: OutputContract {
-            schema_id: "tantra_core::ResearchDossier".to_string(),
+            schema_id: "tantra_research::ResearchDossier".to_string(),
         },
         prompt: Some(prompt),
     }

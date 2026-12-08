@@ -14,6 +14,7 @@ testing = []
 
 [dependencies]
 tantra-core = { workspace = true }
+tantra-research = { workspace = true }
 tantra-risk = { workspace = true }
 serde.workspace = true
 serde_json.workspace = true

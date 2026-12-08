@@ -1,7 +1,7 @@
 //! Port for persisting verified research dossiers (tantra-agent gap 0023).
 
 use serde::{Deserialize, Serialize};
-use tantra_core::{DossierId, ResearchDossier, VerificationStatus};
+use tantra_research::{DossierId, ResearchDossier, VerificationStatus};
 
 use crate::SessionId;
 

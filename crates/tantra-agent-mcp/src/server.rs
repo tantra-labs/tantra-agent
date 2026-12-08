@@ -338,7 +338,7 @@ impl McpServer {
         arguments: serde_json::Value,
         session: Option<SessionId>,
     ) -> Result<serde_json::Value, McpError> {
-        use tantra_core::{ResearchDossier, VerificationStatus};
+        use tantra_research::{ResearchDossier, VerificationStatus};
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Args {
@@ -418,7 +418,7 @@ impl McpServer {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Args {
-            dossier_id: tantra_core::DossierId,
+            dossier_id: tantra_research::DossierId,
         }
         let Args { dossier_id } = serde_json::from_value(arguments)
             .map_err(|e| McpError::InvalidArguments(e.to_string()))?;

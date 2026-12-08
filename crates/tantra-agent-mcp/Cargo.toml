@@ -17,6 +17,7 @@ rust_decimal_macros.workspace = true
 axum.workspace = true
 tracing.workspace = true
 tantra-core.workspace = true
+tantra-research.workspace = true
 tantra-risk.workspace = true
 tantra-agent-core = { path = "../tantra-agent-core" }
 tantra-agent-chat = { path = "../tantra-agent-chat" }

@@ -8,7 +8,7 @@ use tantra_agent_chat::ToolRegistry;
 use tantra_agent_chat::permission::ToolRisk;
 use tantra_agent_core::{DossierSinkError, DossierSinkPort, PublishedDossier, SessionId};
 use tantra_agent_mcp::{McpError, McpServer, RpcMessage, register_quant_chat_tools};
-use tantra_core::{DossierId, ResearchDossier};
+use tantra_research::{DossierId, ResearchDossier};
 use tokio::sync::Mutex;
 
 type Store = Mutex<HashMap<DossierId, (Option<SessionId>, ResearchDossier)>>;

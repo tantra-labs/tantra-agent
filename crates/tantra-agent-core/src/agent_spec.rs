@@ -16,7 +16,7 @@ pub struct AgentBudget {
 /// Typed output contract of a specialist.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutputContract {
-    /// Schema identifier, e.g. `tantra_core::ResearchDossier`.
+    /// Schema identifier, e.g. `tantra_research::ResearchDossier`.
     pub schema_id: String,
 }
 

@@ -65,7 +65,7 @@ fn specs_are_well_formed() {
         for t in &s.tools {
             assert!(KNOWN.contains(&t.as_str()), "{}: unknown tool {t}", s.id);
         }
-        assert_eq!(s.output.schema_id, "tantra_core::ResearchDossier");
+        assert_eq!(s.output.schema_id, "tantra_research::ResearchDossier");
         assert!(s.model.is_none());
     }
 }
