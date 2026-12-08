@@ -1,23 +1,22 @@
 //! # tantra-agent-genetic
 //!
-//! StockSharp Odysseus Port (Phase 6 of Honba-Nou Master Plan):
-//! Automated genetic strategy generation, decision rule tree synthesis, and
-//! market regime clustering ported from C# to Rust.
+//! StockSharp Odysseus Port: automated genetic strategy generation, decision rule tree
+//! synthesis, and market regime clustering ported to Rust.
 //!
 //! Provides:
-//! - **Task 6.1: Odysseus Genetic Rule Tree Engine**:
+//! - **Odysseus Genetic Rule Tree Engine**:
 //!   - Condition Nodes: Indicator threshold comparisons, crossover operators, logical AND/OR/NOT.
 //!   - Action Nodes: Order intents (`PlaceBuy`, `PlaceSell`, `ClosePosition`, `TrailStop`).
 //!   - Position Sizing Nodes: Fixed notional, Kelly criterion, volatility-adjusted sizing.
 //!   - Genetic programming operators: Sub-tree crossover, point mutation, multi-objective tournament selection preserving Pareto frontier.
-//! - **Task 6.2: Market Regime Analytics (StockSharp Analytics Port)**:
+//! - **Market Regime Analytics (StockSharp Analytics Port)**:
 //!   - Statistical market state classifiers: Hidden Markov Models (HMM) with Viterbi decoding,
 //!     Gaussian Mixture Models (GMM) with EM, and K-Means clustering.
 //!   - Regime-conditional rule execution.
-//! - **Task 6.3: Hybrid AI + Odysseus Auto-Synthesizer**:
+//! - **Hybrid AI + Odysseus Auto-Synthesizer**:
 //!   - Frontier LLM macro hypothesis formulation.
 //!   - Combinatorial genetic rule tree search over historical datasets.
-//!   - Automatic compilation into declarative `StrategySpec` JSON and native Python `Strategy` classes.
+//!   - Automatic compilation into declarative `StrategySpec` JSON and escaped native Python `Strategy` classes.
 
 pub mod ast;
 pub mod genetic;
@@ -43,7 +42,10 @@ pub use regime::{
 };
 
 // Re-export Auto-synthesizer types
-pub use synthesizer::{AutoSynthesizerConfig, HybridAutoSynthesizer, MacroHypothesis};
+pub use synthesizer::{
+    AutoSynthesizerConfig, CodegenError, HybridAutoSynthesizer, IndicatorName,
+    MAX_STRATEGY_NAME_LEN, MacroHypothesis, StrategyName,
+};
 
 // -------------------------------------------------------------------------
 // Backwards Compatibility Types & Helpers for Existing Tests and Callers

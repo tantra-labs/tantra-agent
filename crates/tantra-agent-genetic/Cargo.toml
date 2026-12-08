@@ -13,11 +13,13 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 chrono = { version = "0.4", features = ["serde"] }
 rust_decimal = { version = "1" }
 rust_decimal_macros = { version = "1" }
+thiserror.workspace = true
 uuid = { version = "1", features = ["v4"] }
 sha2 = "0.10"
 rand = "0.8"
 
 [dev-dependencies]
+proptest.workspace = true
 rand.workspace = true
 rust_decimal_macros.workspace = true
 tantra-agent-core.workspace = true

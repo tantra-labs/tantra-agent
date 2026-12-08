@@ -19,6 +19,25 @@ pub mod notes;
 
 pub use notes::{NoteVerdict, ResearchNote};
 
+/// Escape untrusted text before interpolating it into a Typst document (Gap 0018).
+///
+/// Neutralizes Typst markup and code-mode directives (`#read`, `#image`, `#include`,
+/// labels `<...>`, math `$...$`, raw backticks, headings `=`, emphasis `*`/`_`,
+/// references `@`, brackets `[`/`]`, quotes `"`, backslashes `\`).
+pub fn typst_escape(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 8);
+    for ch in input.chars() {
+        match ch {
+            '\\' | '#' | '$' | '[' | ']' | '<' | '>' | '*' | '_' | '"' | '@' | '`' | '=' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 /// A named metric shown in the report header.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Metric {
@@ -105,23 +124,31 @@ impl TearsheetReport {
         out
     }
 
-    /// Render the report as Typst source.
+    /// Render the report as Typst source with all dynamic fields escaped via [`typst_escape`].
     pub fn to_typst(&self) -> String {
         let mut out = String::new();
         out.push_str("#set page(paper: \"a4\", margin: 2cm)\n#set text(size: 10pt)\n\n");
         out.push_str(&format!(
             "#align(center)[#text(size: 18pt)[{}]]\n\n",
-            self.title
+            typst_escape(&self.title)
         ));
         if !self.metrics.is_empty() {
             out.push_str("#table(\n  columns: 2,\n  [*Metric*], [*Value*],\n");
             for metric in &self.metrics {
-                out.push_str(&format!("  [{}], [{}],\n", metric.name, metric.value));
+                out.push_str(&format!(
+                    "  [{}], [{}],\n",
+                    typst_escape(&metric.name),
+                    typst_escape(&metric.value)
+                ));
             }
             out.push_str(")\n\n");
         }
         for section in &self.sections {
-            out.push_str(&format!("== {}\n\n{}\n\n", section.heading, section.body));
+            out.push_str(&format!(
+                "== {}\n\n{}\n\n",
+                typst_escape(&section.heading),
+                typst_escape(&section.body)
+            ));
         }
         out
     }

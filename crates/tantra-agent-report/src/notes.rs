@@ -1,7 +1,7 @@
 //! Structured research notes (`ResearchNote`) with Typst / Markdown rendering
 //! (plan 0009 Phase E / gap 0005).
 
-use crate::{Metric, ReportSection};
+use crate::{Metric, ReportSection, typst_escape};
 
 /// Verification outcome of a research note.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,43 +140,61 @@ impl ResearchNote {
         out
     }
 
-    /// Render the note as Typst source.
+    /// Render the note as Typst source with all user/model fields escaped via [`typst_escape`].
     pub fn to_typst(&self) -> String {
         let mut out = String::new();
         out.push_str("#set page(paper: \"a4\", margin: 2cm)\n#set text(size: 10pt)\n\n");
         out.push_str(&format!(
             "#align(center)[#text(size: 18pt)[{}]]\n\n",
-            self.title
+            typst_escape(&self.title)
         ));
         out.push_str(&format!(
             "Verdict: {} · Regime: {}\n\n",
-            self.verdict, self.regime
+            typst_escape(&self.verdict.to_string()),
+            typst_escape(&self.regime)
         ));
         if !self.metrics.is_empty() {
             out.push_str("#table(\n  columns: 2,\n  [*Metric*], [*Value*],\n");
             for metric in &self.metrics {
-                out.push_str(&format!("  [{}], [{}],\n", metric.name, metric.value));
+                out.push_str(&format!(
+                    "  [{}], [{}],\n",
+                    typst_escape(&metric.name),
+                    typst_escape(&metric.value)
+                ));
             }
             out.push_str(")\n\n");
         }
         if !self.hypothesis.is_empty() {
-            out.push_str(&format!("== Hypothesis\n\n{}\n\n", self.hypothesis));
+            out.push_str(&format!(
+                "== Hypothesis\n\n{}\n\n",
+                typst_escape(&self.hypothesis)
+            ));
         }
         if !self.entry_rule.is_empty() {
-            out.push_str(&format!("== Entry Rule\n\n{}\n\n", self.entry_rule));
+            out.push_str(&format!(
+                "== Entry Rule\n\n{}\n\n",
+                typst_escape(&self.entry_rule)
+            ));
         }
         if !self.exit_rule.is_empty() {
-            out.push_str(&format!("== Exit Rule\n\n{}\n\n", self.exit_rule));
+            out.push_str(&format!(
+                "== Exit Rule\n\n{}\n\n",
+                typst_escape(&self.exit_rule)
+            ));
         }
         if !self.evidence_refs.is_empty() {
             out.push_str("== Evidence\n\n");
             for uri in &self.evidence_refs {
-                out.push_str(&format!("- {uri}\n"));
+                out.push_str(&format!("- {}\n", typst_escape(uri)));
             }
             out.push('\n');
         }
         for section in &self.sections {
-            out.push_str(&format!("== {}\n\n{}\n\n", section.heading, section.body));
+            out.push_str(&format!(
+                "== {}\n\n{}\n\n",
+                typst_escape(&section.heading),
+                typst_escape(&section.body)
+            ));
         }
         out
     }

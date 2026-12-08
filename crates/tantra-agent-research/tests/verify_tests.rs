@@ -142,6 +142,31 @@ fn test_nofx_filesystem_rejected() {
 }
 
 #[test]
+fn test_gap_0018_bypass_attempts_rejected() {
+    let verifier = StrategyVerifier;
+    let bypasses = [
+        ("spaced_fs", "use std :: fs as f;"),
+        (
+            "comment_split_fs",
+            "let x = std /* tricky */ :: fs :: File :: open(\"/etc/passwd\");",
+        ),
+        ("multiline_fs", "use std::\n    fs as hidden_fs;"),
+        (
+            "include_str",
+            "const S: &str = include_str!(\"/etc/passwd\");",
+        ),
+        ("aliased_command", "use std::process::Command as Cmd;"),
+        ("py_import", "mod = __import__('os'); mod.system('id')"),
+        ("spaced_lookahead", "let x = close[ i /* peek */ + 1 ];"),
+    ];
+    for (name, src) in bypasses {
+        let manifest = StrategyManifest::new(name, src);
+        let res = verifier.verify_manifest(&manifest, true);
+        assert!(res.is_err(), "expected {name} bypass to fail closed: {src}");
+    }
+}
+
+#[test]
 fn test_report_clean_helper() {
     let report = VerificationReport::clean();
     assert!(report.clean);
