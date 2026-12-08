@@ -68,7 +68,7 @@ impl ChatTool for NewsSearchTool {
     }
 
     fn traits(&self) -> ToolTraits {
-        ToolTraits::new(ToolRisk::ReadOnly)
+        ToolTraits::new(ToolRisk::ReadOnly).untrusted_output()
     }
 
     fn plan(&self, input: &Value, _ctx: &PlanContext<'_>) -> Result<ToolPlan, ToolError> {
@@ -168,7 +168,7 @@ impl ChatTool for FilingsSearchTool {
     }
 
     fn traits(&self) -> ToolTraits {
-        ToolTraits::new(ToolRisk::ReadOnly)
+        ToolTraits::new(ToolRisk::ReadOnly).untrusted_output()
     }
 
     fn plan(&self, input: &Value, _ctx: &PlanContext<'_>) -> Result<ToolPlan, ToolError> {

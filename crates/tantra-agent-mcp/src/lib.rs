@@ -22,8 +22,9 @@ pub use client::{McpClient, McpClientError};
 pub use error::McpError;
 pub use frontier::{
     AgentManifestPaths, ClaudeDesktopConfig, CursorMcpConfig, GeminiMcpConfig, ManifestGenerator,
+    RenderedManifests,
 };
-pub use library_http::{RUNTIME_ROUTES, RuntimeLibraryClient};
+pub use library_http::{RUNTIME_ROUTES, RuntimeLibraryClient, with_caller_token};
 pub use runtime_proxy::{ProxyError, RuntimeMcpProxy, run_stdio_proxy};
 pub use server::{McpServer, RpcError, RpcMessage};
 pub use tools::{
@@ -34,5 +35,7 @@ pub use tools::{
     explain_audit_entry, list_tool_definitions,
 };
 pub use transport::{
-    AppState, SseSessionManager, create_router, run_stdio_server, run_stdio_transport,
+    AppState, BearerTokenAuth, MAX_HTTP_BODY_BYTES, McpAuth, McpAuthError, McpCaller,
+    SSE_CHANNEL_CAPACITY, SseSessionManager, bind_sse_server, create_router,
+    create_router_with_auth, create_router_with_state, run_stdio_server, run_stdio_transport,
 };

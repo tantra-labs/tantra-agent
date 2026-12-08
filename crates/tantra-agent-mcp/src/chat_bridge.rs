@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use serde_json::Value;
-use tantra_agent_chat::permission::{ToolRisk, ToolTraits};
+use tantra_agent_chat::permission::{ConfirmOverride, ToolRisk, ToolTraits};
 use tantra_agent_chat::{ChatTool, ToolContext, ToolRegistry};
 use tantra_agent_core::{ToolError, ToolOutput, ToolSpec};
 
@@ -35,24 +35,87 @@ pub fn chat_tool_category(name: &str) -> &'static str {
         "economic_calendar" => "calendar",
         "screener_scan" | "regime_check" | "risk_inspect" => "screener",
         "research_calc" => "calc",
-        "propose_trade" => "trade",
+        "propose_trade" | "trade_plan" | "trade_plan_presets" => "trade",
+        "chart_patterns" => "market",
         n if n.starts_with("market_") => "market",
         n if n.ends_with("_view") => "portfolio",
         n if n.starts_with("ipo_") => "calendar",
         n if n.starts_with("strategy_") => "strategy",
         n if n.starts_with("price_alert") => "alerts",
+        n if n.starts_with("alert_") => "alerts",
+        n if n.starts_with("screen_")
+            || matches!(
+                n,
+                "metric_search" | "universe_resolve" | "classification_lookup" | "qvm_score"
+            ) =>
+        {
+            "screener"
+        }
+        n if n.starts_with("watchlist_") => "alerts",
         _ => "chat",
     }
 }
 
 fn quant_tool_risk(name: &str) -> ToolRisk {
     match name {
-        "run_backtest" | "optimize_strategy" | "strategy_loop_sweep" => ToolRisk::Execute,
-        "present_view" | "chart_scene_annotate" | "publish_research_dossier" => {
-            ToolRisk::LocalWrite
+        "run_backtest" | "optimize_strategy" | "strategy_loop_eval" | "strategy_loop_sweep" => {
+            ToolRisk::Execute
         }
+        "present_view"
+        | "chart_scene_annotate"
+        | "publish_research_dossier"
+        | "alert_preset_subscribe"
+        | "alert_rule_create"
+        | "alert_rule_update"
+        | "alert_rule_snooze"
+        | "alert_rule_delete"
+        | "alert_digest_prefs"
+        | "watchlist_create"
+        | "watchlist_add"
+        | "watchlist_remove" => ToolRisk::LocalWrite,
         _ => ToolRisk::ReadOnly,
     }
+}
+
+fn is_untrusted_quant_tool(name: &str, risk: ToolRisk) -> bool {
+    if matches!(risk, ToolRisk::Execute | ToolRisk::External) {
+        return true;
+    }
+    if matches!(risk, ToolRisk::LocalWrite) {
+        return false;
+    }
+    // Fail closed: any content/external/unrecognized tool defaults to untrusted;
+    // only deterministic internal Rust math, catalog metadata, and verified internal
+    // query helpers are exempt from tainting the turn.
+    !matches!(
+        name,
+        "get_indicator_catalog"
+            | "check_spec"
+            | "evaluate_metrics"
+            | "tantra_search_tools"
+            | "tantra_describe_tool"
+            | "tantra_forecast_series"
+            | "tantra_monte_carlo"
+            | "tantra_cointegration"
+            | "tantra_walk_forward"
+            | "tantra_factor_attribution"
+            | "tantra_portfolio_optimize"
+            | "tantra_multi_period_optimize"
+            | "tantra_detect_regimes"
+            | "tantra_change_point"
+            | "tantra_copula_tail_risk"
+            | "tantra_permutation_test"
+            | "tantra_price_derivatives"
+            | "tantra_garch_volatility"
+            | "get_research_dossier"
+            | "explain_decision"
+            | "get_backtest_run"
+            | "get_sweep_job"
+            | "trade_plan"
+            | "trade_plan_presets"
+            | "chart_patterns"
+            | "strategy_hedge_recommend"
+    )
 }
 
 /// An MCP quant tool presented as a chat tool.
@@ -69,10 +132,14 @@ impl ChatTool for QuantChatTool {
     }
 
     fn traits(&self) -> ToolTraits {
-        ToolTraits {
-            risk: self.risk,
-            ..ToolTraits::default()
+        let mut traits = ToolTraits::new(self.risk);
+        if is_untrusted_quant_tool(&self.spec.name, self.risk) {
+            traits = traits.untrusted_output();
         }
+        if self.spec.name == "alert_rule_delete" {
+            traits = traits.confirm(ConfirmOverride::Always);
+        }
+        traits
     }
 
     async fn execute(&self, input: Value, ctx: ToolContext) -> Result<ToolOutput, ToolError> {
@@ -88,6 +155,7 @@ impl ChatTool for QuantChatTool {
                 message,
             }),
             Err(McpError::MethodNotFound(_)) => Err(ToolError::UnknownTool(name)),
+            Err(McpError::Unauthorized(message)) => Err(ToolError::PermissionDenied(name, message)),
             Err(e) => Err(ToolError::Execution(name, e.to_string())),
         }
     }

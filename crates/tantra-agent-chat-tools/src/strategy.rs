@@ -10,8 +10,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tantra_agent_chat::permission::{ToolRisk, ToolTraits};
 use tantra_agent_chat::tool::{ChatTool, PlanContext, ToolContext, ToolPlan};
-use tantra_agent_core::{ToolError, ToolOutput, ToolSpec};
+use tantra_agent_core::{
+    ToolError, ToolOutput, ToolSpec, TradePlanOverrides, TradePlanPort, TradePlanRequest,
+    UnavailableTradePlanPort,
+};
 
+use crate::ports::error::PortError;
 use crate::ports::strategy::{DefaultStrategyRunner, StrategyRunner};
 
 // ============================================================================
@@ -194,53 +198,89 @@ impl ChatTool for StrategyTuneTool {
             .runner
             .tune_strategy(&args.strategy, &args.symbol, capital, metric)
             .await
-            .map_err(|e| ToolError::Execution("strategy_run".to_string(), e))?;
+            .map_err(|e| ToolError::Execution("strategy_tune".to_string(), e))?;
 
-        Ok(ToolOutput::ok("strategy_run", res))
+        Ok(ToolOutput::ok("strategy_tune", res))
     }
 }
 
 // ============================================================================
-// 3. Trade Suggestion Tool
+// 3. Trade Suggestion Tool (Plan 0014)
 // ============================================================================
 
-/// Inputs for optimal trade recommendation generator.
+/// Inputs for typed trade plan / recommendation generation (`strategy_suggest`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TradeSuggestionInput {
-    /// Strategy identifier (e.g. "turtle_breakout", "sma_crossover", "rsi_reversal").
+    /// Strategy / trade-plan preset identifier (e.g. "ee_plus", "qullamaggie", "atr_swing").
     pub strategy: String,
     /// Target trading symbol (e.g. "NSE:NIFTY50-INDEX", "NSE:RELIANCE-EQ").
     pub symbol: String,
-    /// Total trading account capital in INR (defaults to 1,000,000).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Total trading account capital in INR as a decimal string (defaults to "1000000").
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "tantra_core::decimal_wire::option"
+    )]
+    #[schemars(with = "Option<String>")]
     pub capital: Option<Decimal>,
-    /// Account percentage to risk on the trade (e.g. 1.0 for 1%, defaults to 1.0).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Account percentage to risk on the trade as a decimal string (defaults to "1.0").
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "tantra_core::decimal_wire::option"
+    )]
+    #[schemars(with = "Option<String>")]
     pub risk_pct: Option<Decimal>,
+    /// Anchor trade plan on the latest detected chart pattern when supported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_pattern: Option<bool>,
+    /// Strict closed overrides deserialized via `deny_unknown_fields`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overrides: Option<TradePlanOverrides>,
 }
 
-/// Optimal Trade Recommendation Generator Tool (`strategy_suggest`).
+/// Typed Trade Plan Recommendation Generator Tool (`strategy_suggest`).
 pub struct TradeSuggestionTool {
     spec: ToolSpec,
-    runner: Arc<dyn StrategyRunner>,
+    runner: Option<Arc<dyn StrategyRunner>>,
+    plan_port: Arc<dyn TradePlanPort>,
 }
 
 impl TradeSuggestionTool {
-    /// Construct a new trade suggestion tool with default simulation runner.
+    /// Construct a new trade suggestion tool using [`UnavailableTradePlanPort`]
+    /// until `tantra-runtime` wires the real [`TradePlanPort`].
     pub fn new() -> Self {
-        Self::with_runner(Arc::new(DefaultStrategyRunner::new()))
+        Self::with_plan_port(Arc::new(UnavailableTradePlanPort))
     }
 
-    /// Construct a new tool with an explicit strategy runner port.
+    /// Construct a new tool backed by an explicit typed [`TradePlanPort`].
+    pub fn with_plan_port(plan_port: Arc<dyn TradePlanPort>) -> Self {
+        Self::with_ports(None, plan_port)
+    }
+
+    /// Construct a new tool with a legacy strategy runner port (falling back to
+    /// [`UnavailableTradePlanPort`] when closed Plan 0014 overrides are requested).
     pub fn with_runner(runner: Arc<dyn StrategyRunner>) -> Self {
+        Self::with_ports(Some(runner), Arc::new(UnavailableTradePlanPort))
+    }
+
+    /// Construct a new tool with both an optional legacy runner and a typed [`TradePlanPort`].
+    pub fn with_ports(
+        runner: Option<Arc<dyn StrategyRunner>>,
+        plan_port: Arc<dyn TradePlanPort>,
+    ) -> Self {
         let schema = schemars::schema_for!(TradeSuggestionInput);
         let spec = ToolSpec::new(
             "strategy_suggest",
-            "Synthesize an optimal, risk-budgeted trade recommendation: tunes parameters, identifies directional bias (BUY/SELL), computes ATR stop-loss and 1:2 / 1:3 profit targets, sizes share count to risk budget, and audits Indian statutory transaction costs (STT, GST, SEBI).",
+            "Synthesize an optimal, risk-budgeted TradePlan over live market data via TradePlanPort: identifies direction, tick-snapped entry and initial stop-loss, R-multiple target ladder, trailing specification, and lot-sized quantity. Results are advisory and untrusted.",
             serde_json::to_value(schema).unwrap_or_default(),
         );
-        Self { spec, runner }
+        Self {
+            spec,
+            runner,
+            plan_port,
+        }
     }
 }
 
@@ -257,7 +297,7 @@ impl ChatTool for TradeSuggestionTool {
     }
 
     fn traits(&self) -> ToolTraits {
-        ToolTraits::new(ToolRisk::ReadOnly)
+        ToolTraits::new(ToolRisk::ReadOnly).untrusted_output()
     }
 
     fn plan(&self, input: &Value, _ctx: &PlanContext<'_>) -> Result<ToolPlan, ToolError> {
@@ -270,7 +310,7 @@ impl ChatTool for TradeSuggestionTool {
             .and_then(|v| v.as_str())
             .unwrap_or("symbol");
         Ok(ToolPlan::new(format!(
-            "Generate optimal trade suggestion for '{strat}' on {sym}"
+            "Generate typed TradePlan for '{strat}' on {sym}"
         )))
     }
 
@@ -281,15 +321,34 @@ impl ChatTool for TradeSuggestionTool {
                 message: format!("invalid strategy_suggest input: {e}"),
             })?;
 
-        let capital = args.capital.unwrap_or(Decimal::new(1000000, 0));
-        let risk_pct = args.risk_pct.unwrap_or(Decimal::new(10, 1)); // 1.0%
+        if args.overrides.is_none()
+            && !args.use_pattern.unwrap_or(false)
+            && let Some(runner) = &self.runner
+        {
+            let capital = args.capital.unwrap_or(Decimal::new(1000000, 0));
+            let risk_pct = args.risk_pct.unwrap_or(Decimal::new(10, 1)); // 1.0%
+            let res = runner
+                .generate_trade_suggestion(&args.strategy, &args.symbol, capital, risk_pct)
+                .await
+                .map_err(|e| ToolError::Execution("strategy_suggest".to_string(), e))?;
+            return Ok(ToolOutput::ok("strategy_suggest", res));
+        }
 
-        let res = self
-            .runner
-            .generate_trade_suggestion(&args.strategy, &args.symbol, capital, risk_pct)
+        let plan = self
+            .plan_port
+            .plan(TradePlanRequest {
+                symbol: args.symbol,
+                preset: args.strategy,
+                capital: args.capital,
+                risk_pct: args.risk_pct,
+                use_pattern: args.use_pattern.unwrap_or(false),
+                overrides: args.overrides,
+            })
             .await
-            .map_err(|e| ToolError::Execution("strategy_run".to_string(), e))?;
+            .map_err(|e| PortError::from(e).into_tool_error("strategy_suggest"))?;
 
-        Ok(ToolOutput::ok("strategy_run", res))
+        let payload = serde_json::to_value(plan)
+            .map_err(|e| ToolError::Execution("strategy_suggest".to_string(), e.to_string()))?;
+        Ok(ToolOutput::ok("strategy_suggest", payload))
     }
 }

@@ -81,7 +81,13 @@ fn names_and_risk() {
             "chart_scene_annotate"
         ]
     );
-    assert!(ts.iter().all(|t| t.traits().risk == ToolRisk::ReadOnly));
+    assert_eq!(ts[0].traits().risk, ToolRisk::Execute);
+    assert!(ts[0].traits().untrusted_output);
+    assert_eq!(ts[1].traits().risk, ToolRisk::Execute);
+    assert!(ts[1].traits().untrusted_output);
+    assert_eq!(ts[2].traits().risk, ToolRisk::ReadOnly);
+    assert!(ts[2].traits().untrusted_output);
+    assert_eq!(ts[3].traits().risk, ToolRisk::ReadOnly);
 }
 
 #[tokio::test]

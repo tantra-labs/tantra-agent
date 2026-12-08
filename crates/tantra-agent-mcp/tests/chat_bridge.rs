@@ -30,10 +30,7 @@ impl ChatTool for EchoTool {
         &self.spec
     }
     fn traits(&self) -> ToolTraits {
-        ToolTraits {
-            risk: self.risk,
-            ..ToolTraits::default()
-        }
+        ToolTraits::new(self.risk)
     }
     async fn execute(&self, input: Value, ctx: ToolContext) -> Result<ToolOutput, ToolError> {
         Ok(ToolOutput::ok(

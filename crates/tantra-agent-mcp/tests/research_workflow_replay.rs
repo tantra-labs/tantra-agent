@@ -437,6 +437,21 @@ fn dossier_json(d: &ResearchDossier) -> Value {
     serde_json::to_value(d).expect("serialize dossier")
 }
 
+fn scrub_ephemeral_refs(mut v: Value) -> Value {
+    if let Some(arr) = v.as_array_mut() {
+        for item in arr {
+            if let Some(refs) = item.get_mut("refs").and_then(Value::as_object_mut)
+                && let Some(res) = refs.get_mut("result")
+            {
+                let s = res.as_str().expect("refs.result must be string");
+                assert!(s.starts_with("$tantra/ref/"), "unexpected ref URI: {s}");
+                *res = Value::String("$tantra/ref/<ephemeral>".to_string());
+            }
+        }
+    }
+    v
+}
+
 #[tokio::test]
 async fn chat_path_publishes_dossier_per_use_case() {
     for case in UCS {
@@ -479,7 +494,11 @@ async fn replay_is_deterministic_and_identical_across_paths() {
         let (m1, p1) = run_mcp(case).await;
         let (m2, p2) = run_mcp(case).await;
         assert_eq!(dossier_json(&m1[0].1), dossier_json(&m2[0].1), "{uc:?}");
-        assert_eq!(p1, p2, "{uc:?} mcp payloads differ");
+        assert_eq!(
+            scrub_ephemeral_refs(p1),
+            scrub_ephemeral_refs(p2),
+            "{uc:?} mcp payloads differ"
+        );
 
         assert_eq!(
             dossier_json(&a[0].1),

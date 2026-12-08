@@ -66,6 +66,14 @@ pub struct GeminiServerEntry {
     pub env: BTreeMap<String, String>,
 }
 
+/// Rendered manifest JSON strings without touching the filesystem.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RenderedManifests {
+    pub claude_desktop_json: String,
+    pub cursor_json: String,
+    pub gemini_json: String,
+}
+
 /// Collection of generated manifest file paths.
 #[derive(Debug, Clone)]
 pub struct AgentManifestPaths {
@@ -83,7 +91,7 @@ impl ManifestGenerator {
         let mut servers = BTreeMap::new();
         let mut env = BTreeMap::new();
         env.insert("RUST_LOG".to_string(), "info".to_string());
-        env.insert("HONBA_ENV".to_string(), "production".to_string());
+        env.insert("TANTRA_ENV".to_string(), "production".to_string());
 
         servers.insert(
             "tantra-agent".to_string(),
@@ -127,7 +135,7 @@ impl ManifestGenerator {
     pub fn generate_gemini_cli(command: &str, args: &[&str]) -> GeminiMcpConfig {
         let mut servers = BTreeMap::new();
         let mut env = BTreeMap::new();
-        env.insert("HONBA_SEBI_COMPLIANCE".to_string(), "strict".to_string());
+        env.insert("TANTRA_SEBI_COMPLIANCE".to_string(), "strict".to_string());
 
         servers.insert(
             "tantra-agent".to_string(),
@@ -143,7 +151,23 @@ impl ManifestGenerator {
         }
     }
 
-    /// Write all manifests to a designated output directory.
+    /// Render all manifests as JSON strings without performing filesystem I/O.
+    pub fn render_all(
+        command: &str,
+        args: &[&str],
+        sse_url: Option<&str>,
+    ) -> Result<RenderedManifests, serde_json::Error> {
+        let claude_cfg = Self::generate_claude_desktop(command, args);
+        let cursor_cfg = Self::generate_cursor(command, args, sse_url);
+        let gemini_cfg = Self::generate_gemini_cli(command, args);
+        Ok(RenderedManifests {
+            claude_desktop_json: serde_json::to_string_pretty(&claude_cfg)?,
+            cursor_json: serde_json::to_string_pretty(&cursor_cfg)?,
+            gemini_json: serde_json::to_string_pretty(&gemini_cfg)?,
+        })
+    }
+
+    /// Write all manifests to a designated output directory (for explicit CLI invocation).
     pub fn write_all(
         output_dir: &Path,
         command: &str,
@@ -152,17 +176,15 @@ impl ManifestGenerator {
     ) -> std::io::Result<AgentManifestPaths> {
         fs::create_dir_all(output_dir)?;
 
-        let claude_cfg = Self::generate_claude_desktop(command, args);
-        let cursor_cfg = Self::generate_cursor(command, args, sse_url);
-        let gemini_cfg = Self::generate_gemini_cli(command, args);
+        let rendered = Self::render_all(command, args, sse_url)?;
 
         let claude_path = output_dir.join("claude_desktop_config.json");
         let cursor_path = output_dir.join("cursor_mcp.json");
         let gemini_path = output_dir.join("gemini_mcp.json");
 
-        fs::write(&claude_path, serde_json::to_string_pretty(&claude_cfg)?)?;
-        fs::write(&cursor_path, serde_json::to_string_pretty(&cursor_cfg)?)?;
-        fs::write(&gemini_path, serde_json::to_string_pretty(&gemini_cfg)?)?;
+        fs::write(&claude_path, rendered.claude_desktop_json)?;
+        fs::write(&cursor_path, rendered.cursor_json)?;
+        fs::write(&gemini_path, rendered.gemini_json)?;
 
         Ok(AgentManifestPaths {
             claude_desktop_path: claude_path,

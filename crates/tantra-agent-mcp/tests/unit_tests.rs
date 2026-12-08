@@ -234,10 +234,10 @@ async fn test_tool_evaluate_metrics() {
     let server = McpServer::new();
 
     let trade_log = json!([
-        { "timestamp": "2026-01-01T09:15:00Z", "instrument": "RELIANCE.NSE", "side": "BUY", "quantity": 100, "price": 2500.0, "pnl": 1500.0 },
-        { "timestamp": "2026-01-02T09:15:00Z", "instrument": "RELIANCE.NSE", "side": "SELL", "quantity": 100, "price": 2515.0, "pnl": -500.0 },
-        { "timestamp": "2026-01-03T09:15:00Z", "instrument": "TCS.NSE", "side": "BUY", "quantity": 50, "price": 3800.0, "pnl": 2200.0 },
-        { "timestamp": "2026-01-04T09:15:00Z", "instrument": "INFY.NSE", "side": "BUY", "quantity": 75, "price": 1800.0, "pnl": 800.0 }
+        { "timestamp": "2026-01-01T09:15:00Z", "instrument": "RELIANCE.NSE", "side": "BUY", "quantity": "100", "price": "2500.0", "pnl": "1500.0" },
+        { "timestamp": "2026-01-02T09:15:00Z", "instrument": "RELIANCE.NSE", "side": "SELL", "quantity": "100", "price": "2515.0", "pnl": "-500.0" },
+        { "timestamp": "2026-01-03T09:15:00Z", "instrument": "TCS.NSE", "side": "BUY", "quantity": "50", "price": "3800.0", "pnl": "2200.0" },
+        { "timestamp": "2026-01-04T09:15:00Z", "instrument": "INFY.NSE", "side": "BUY", "quantity": "75", "price": "1800.0", "pnl": "800.0" }
     ]);
 
     let msg = RpcMessage::Request {
@@ -248,9 +248,11 @@ async fn test_tool_evaluate_metrics() {
             "arguments": {
                 "trade_log": trade_log,
                 "config": {
-                    "risk_free_rate": 0.06,
+                    "risk_free_rate": "0.06",
                     "periods_per_year": 252,
-                    "num_trials": 5
+                    "num_trials": 5,
+                    "orders_count": 8,
+                    "fills_count": 4
                 }
             }
         }),
@@ -258,17 +260,38 @@ async fn test_tool_evaluate_metrics() {
 
     let resp = server.handle_message(&msg).await.expect("response");
     if let RpcMessage::Response { result, error, .. } = resp {
-        assert!(error.is_none());
+        assert!(error.is_none(), "{error:?}");
         let res = result.unwrap();
         let structured = &res["structuredContent"];
         let data = &structured["data"];
         assert_eq!(data["total_trades"], 4);
-        assert_eq!(data["win_rate"], 75.0);
-        assert!(data["sharpe"].as_f64().is_some());
-        assert!(data["sortino"].as_f64().is_some());
-        assert!(data["max_drawdown"].as_f64().is_some());
-        assert!(data["dsr"].as_f64().is_some());
-        assert!(data["pbo"].as_f64().is_some());
+        assert_eq!(data["win_rate"], "75");
+        assert_eq!(data["otr"], "2");
+        assert!(data.get("pbo").is_none());
+        assert!(
+            data["sharpe"]
+                .as_str()
+                .and_then(|s| s.parse::<Decimal>().ok())
+                .is_some()
+        );
+        assert!(
+            data["sortino"]
+                .as_str()
+                .and_then(|s| s.parse::<Decimal>().ok())
+                .is_some()
+        );
+        assert!(
+            data["max_drawdown"]
+                .as_str()
+                .and_then(|s| s.parse::<Decimal>().ok())
+                .is_some()
+        );
+        assert!(
+            data["dsr"]
+                .as_str()
+                .and_then(|s| s.parse::<Decimal>().ok())
+                .is_some()
+        );
     } else {
         panic!("unexpected response type");
     }
@@ -1633,12 +1656,12 @@ async fn test_gateway_describe_tool_volatility() {
 //   win_rate = 3/4 = 75
 fn fixed_metrics_log() -> serde_json::Value {
     json!([
-        { "pnl": 1500.0 }, { "pnl": -500.0 }, { "pnl": 2200.0 }, { "pnl": 800.0 }
+        { "pnl": "1500" }, { "pnl": "-500" }, { "pnl": "2200" }, { "pnl": "800" }
     ])
 }
 
 fn fixed_metrics_config() -> serde_json::Value {
-    json!({ "risk_free_rate": 0, "periods_per_year": 4, "num_trials": 1 })
+    json!({ "risk_free_rate": "0", "periods_per_year": 4, "num_trials": 1 })
 }
 
 #[test]
@@ -1647,12 +1670,14 @@ fn test_metrics_calculator_fixed_vectors() {
     let out = svc
         .compute(&fixed_metrics_log(), None, Some(&fixed_metrics_config()))
         .expect("metrics");
-    assert_eq!(out["sharpe"].as_f64(), Some(1.7364));
-    assert_eq!(out["sortino"].as_f64(), Some(8.0));
-    assert_eq!(out["max_drawdown"].as_f64(), Some(500.0));
-    assert_eq!(out["win_rate"].as_f64(), Some(75.0));
+    assert_eq!(out["sharpe"], json!("1.7364"));
+    assert_eq!(out["sortino"], json!("8"));
+    assert_eq!(out["max_drawdown"], json!("500"));
+    assert_eq!(out["win_rate"], json!("75"));
     assert_eq!(out["total_trades"], 4);
-    assert_eq!(out["expected_max_sharpe"].as_f64(), Some(0.0));
+    assert_eq!(out["expected_max_sharpe"], json!("0"));
+    assert!(out.get("otr").is_none());
+    assert!(out.get("pbo").is_none());
 }
 
 #[test]
@@ -1671,21 +1696,11 @@ fn test_metrics_calculator_parity_with_core() {
         .compute(&fixed_metrics_log(), None, Some(&fixed_metrics_config()))
         .expect("metrics");
     assert_eq!(
-        out["sharpe"].as_f64().map(|v| (v * 1e4).round()),
-        Some(
-            (sharpe.round_dp(4) * Decimal::from(10000))
-                .to_string()
-                .parse::<f64>()
-                .expect("f64")
-        )
+        out["sharpe"],
+        json!(sharpe.round_dp(4).normalize().to_string())
     );
     assert_eq!(
-        out["sortino"].as_f64().map(|v| (v * 1e4).round()),
-        Some(
-            (sortino.round_dp(4) * Decimal::from(10000))
-                .to_string()
-                .parse::<f64>()
-                .expect("f64")
-        )
+        out["sortino"],
+        json!(sortino.round_dp(4).normalize().to_string())
     );
 }

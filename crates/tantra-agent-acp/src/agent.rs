@@ -2,24 +2,34 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration;
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::*;
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{Agent, ByteStreams, Client, Error, UntypedMessage};
 use serde_json::{Value, json};
+use tantra_agent_chat::context::{MAX_TOOL_OUTPUT_BYTES, truncate_json_structurally};
 use tantra_agent_chat::{
     CancellationToken, ChatError, PermissionDecision, SessionEvent, ToolOutcome, ToolSet,
     TurnConfig, TurnId, TurnOutcome, run_turn,
 };
 use tantra_agent_core::{NewSession, PersistedMessage, SessionStore};
+use tantra_agent_llm::MessagePart;
 use tokio::sync::{Mutex, mpsc};
+use tokio::time::Instant;
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
 use crate::binder::SessionBinder;
 use crate::catalog::ModelCatalog;
 use crate::error::AcpError;
 use crate::meta::{read_tantra, tantra_meta};
+
+/// Default idle timeout after which an inactive ACP session is reaped (Gap 0017).
+pub const DEFAULT_SESSION_IDLE_TTL: Duration = Duration::from_secs(30 * 60);
+
+/// Maximum aggregate base64 image attachment bytes accepted per `session/prompt` turn (Gap 0028).
+const MAX_PROMPT_IMAGE_BYTES: usize = 10 * 1024 * 1024;
 
 /// Everything the agent needs from its host (composition root).
 pub struct AgentHost {
@@ -39,6 +49,7 @@ struct SessionState {
     turn: u64,
     busy: bool,
     bound: Option<tantra_agent_core::SessionId>,
+    last_active: Instant,
 }
 
 type Sessions = Arc<Mutex<HashMap<String, SessionState>>>;
@@ -52,6 +63,14 @@ struct Prep {
     bound: Option<tantra_agent_core::SessionId>,
 }
 
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 fn invalid(msg: impl Into<String>) -> Error {
     Error::new(ErrorCode::InvalidParams, msg.into())
 }
@@ -60,14 +79,61 @@ fn models_value(host: &AgentHost) -> Value {
     json!({ "models": host.catalog.models(), "defaultModel": host.catalog.default_model() })
 }
 
-/// Serve one ACP connection over the given byte streams until it closes.
+/// Serve one ACP connection over the given byte streams until it closes, using
+/// [`DEFAULT_SESSION_IDLE_TTL`] for idle-session reclamation.
 pub async fn serve(
     host: Arc<AgentHost>,
     reader: impl tokio::io::AsyncRead + Send + Unpin + 'static,
     writer: impl tokio::io::AsyncWrite + Send + Unpin + 'static,
     binder: Option<Arc<dyn SessionBinder>>,
 ) -> Result<(), AcpError> {
+    serve_with_idle_ttl(host, reader, writer, binder, DEFAULT_SESSION_IDLE_TTL).await
+}
+
+/// Serve one ACP connection with an explicit idle-session TTL for background reclamation.
+pub async fn serve_with_idle_ttl(
+    host: Arc<AgentHost>,
+    reader: impl tokio::io::AsyncRead + Send + Unpin + 'static,
+    writer: impl tokio::io::AsyncWrite + Send + Unpin + 'static,
+    binder: Option<Arc<dyn SessionBinder>>,
+    idle_ttl: Duration,
+) -> Result<(), AcpError> {
     let sessions: Sessions = Arc::new(Mutex::new(HashMap::new()));
+
+    // Spawn idle-TTL sweeper task (reaps non-busy sessions and releases caller bindings).
+    let sweep_interval = (idle_ttl / 2).clamp(Duration::from_millis(5), Duration::from_secs(30));
+    let _sweeper_guard = AbortOnDrop({
+        let s_sweep = Arc::clone(&sessions);
+        let b_sweep = binder.clone();
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(sweep_interval);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                ticker.tick().await;
+                let now = Instant::now();
+                let expired: Vec<(String, Option<tantra_agent_core::SessionId>)> = {
+                    let mut guard = s_sweep.lock().await;
+                    let stale_keys: Vec<String> = guard
+                        .iter()
+                        .filter(|(_, st)| {
+                            !st.busy && now.duration_since(st.last_active) >= idle_ttl
+                        })
+                        .map(|(k, _)| k.clone())
+                        .collect();
+                    stale_keys
+                        .into_iter()
+                        .filter_map(|k| guard.remove(&k).map(|st| (k, st.bound)))
+                        .collect()
+                };
+                for (sid_str, bound) in expired {
+                    tracing::info!(acp_session_id = %sid_str, "reaping idle ACP session");
+                    if let (Some(b), Some(sid)) = (b_sweep.as_deref(), bound) {
+                        b.release(sid).await;
+                    }
+                }
+            }
+        })
+    });
 
     let h_init = host.clone();
     let h_new = host.clone();
@@ -77,11 +143,14 @@ pub async fn serve(
     let s_load = sessions.clone();
     let b_load = binder.clone();
     let can_load = binder.is_some();
+    let s_close = sessions.clone();
+    let b_close = binder.clone();
     let h_prompt = host.clone();
     let s_prompt = sessions.clone();
     let s_cancel = sessions.clone();
     let h_any = host.clone();
     let s_any = sessions.clone();
+    let b_any = binder.clone();
 
     let agent = Agent
         .v1()
@@ -92,7 +161,11 @@ pub async fn serve(
                         _cx: ConnectionTo<Client>| {
                 responder.respond(
                     InitializeResponse::new(ProtocolVersion::V1)
-                        .agent_capabilities(AgentCapabilities::new().load_session(can_load))
+                        .agent_capabilities(
+                            AgentCapabilities::new()
+                                .load_session(can_load)
+                                .prompt_capabilities(PromptCapabilities::new().image(true)),
+                        )
                         .agent_info(
                             Implementation::new("tantra", env!("CARGO_PKG_VERSION"))
                                 .title("Tantra".to_string()),
@@ -119,6 +192,17 @@ pub async fn serve(
                         cx: ConnectionTo<Client>| {
                 match load_session(&h_load, &s_load, b_load.as_deref(), &req, &cx).await {
                     Ok(resp) => responder.respond(resp),
+                    Err(e) => responder.respond_with_error(e),
+                }
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |req: CloseSessionRequest,
+                        responder: Responder<CloseSessionResponse>,
+                        _cx: ConnectionTo<Client>| {
+                match close_session_by_id(&s_close, b_close.as_deref(), &req.session_id.0).await {
+                    Ok(()) => responder.respond(CloseSessionResponse::new()),
                     Err(e) => responder.respond_with_error(e),
                 }
             },
@@ -156,7 +240,8 @@ pub async fn serve(
             async move |req: UntypedMessage,
                         responder: Responder<Value>,
                         _cx: ConnectionTo<Client>| {
-                match ext_method(&h_any, &s_any, req.method(), req.params()).await {
+                match ext_method(&h_any, &s_any, b_any.as_deref(), req.method(), req.params()).await
+                {
                     Ok(v) => responder.respond(v),
                     Err(e) => responder.respond_with_error(e),
                 }
@@ -177,6 +262,24 @@ pub async fn serve(
         }
     }
     result?;
+    Ok(())
+}
+
+async fn close_session_by_id(
+    sessions: &Sessions,
+    binder: Option<&dyn SessionBinder>,
+    session_id: &str,
+) -> Result<(), Error> {
+    let removed = sessions.lock().await.remove(session_id);
+    let Some(st) = removed else {
+        return Err(invalid("unknown session"));
+    };
+    if let Some(token) = st.cancel {
+        token.cancel();
+    }
+    if let (Some(b), Some(sid)) = (binder, st.bound) {
+        b.release(sid).await;
+    }
     Ok(())
 }
 
@@ -245,6 +348,7 @@ async fn new_session(
             turn: 0,
             busy: false,
             bound,
+            last_active: Instant::now(),
         },
     );
     Ok(NewSessionResponse::new(SessionId::new(id)).meta(tantra_meta(json!({ "model": model }))))
@@ -302,6 +406,7 @@ async fn load_session(
                 turn: 0,
                 busy: true,
                 bound: None,
+                last_active: Instant::now(),
             },
         );
     }
@@ -361,6 +466,7 @@ async fn load_session(
             turn,
             busy: false,
             bound: Some(sid),
+            last_active: Instant::now(),
         },
     );
     Ok(LoadSessionResponse::new())
@@ -376,6 +482,7 @@ async fn prepare_prompt(sessions: &Sessions, req: &PromptRequest) -> Result<Prep
     }
     st.busy = true;
     st.turn += 1;
+    st.last_active = Instant::now();
     let token = CancellationToken::new();
     st.cancel = Some(token.clone());
     Ok(Prep {
@@ -392,18 +499,44 @@ async fn clear_busy(sessions: &Sessions, sid: &str) {
     if let Some(st) = sessions.lock().await.get_mut(sid) {
         st.busy = false;
         st.cancel = None;
+        st.last_active = Instant::now();
     }
 }
 
-fn prompt_text(req: &PromptRequest) -> String {
-    req.prompt
-        .iter()
-        .filter_map(|b| match b {
-            ContentBlock::Text(t) => Some(t.text.as_str()),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+fn extract_prompt(req: &PromptRequest) -> Result<(String, Vec<MessagePart>), Error> {
+    let mut texts: Vec<String> = Vec::new();
+    let mut parts: Vec<MessagePart> = Vec::new();
+    let mut image_bytes: usize = 0;
+
+    for block in &req.prompt {
+        match block {
+            ContentBlock::Text(t) => texts.push(t.text.clone()),
+            ContentBlock::Image(img) => {
+                if img.data.is_empty() {
+                    return Err(invalid("image content block has empty data"));
+                }
+                if img.mime_type.trim().is_empty() {
+                    return Err(invalid("image content block has empty mimeType"));
+                }
+                image_bytes = image_bytes.saturating_add(img.data.len());
+                if image_bytes > MAX_PROMPT_IMAGE_BYTES {
+                    return Err(invalid(format!(
+                        "image attachments exceed {MAX_PROMPT_IMAGE_BYTES} byte limit"
+                    )));
+                }
+                parts.push(MessagePart::Image {
+                    mime_type: img.mime_type.clone(),
+                    data: img.data.clone(),
+                });
+            }
+            ContentBlock::ResourceLink(link) => {
+                texts.push(format!("[resource: {} ({})]", link.name, link.uri));
+            }
+            _ => {}
+        }
+    }
+
+    Ok((texts.join("\n"), parts))
 }
 
 async fn run_prompt(
@@ -416,7 +549,14 @@ async fn run_prompt(
 ) {
     let sid = req.session_id.clone();
     let sid_str = sid.0.to_string();
-    let text = prompt_text(&req);
+    let (text, parts) = match extract_prompt(&req) {
+        Ok(p) => p,
+        Err(e) => {
+            clear_busy(&sessions, &sid_str).await;
+            let _ = responder.respond_with_error(e);
+            return;
+        }
+    };
 
     let provider = match host.catalog.provider(&prep.model) {
         Ok(p) => p,
@@ -435,7 +575,7 @@ async fn run_prompt(
         &host.system_prompt,
         prep.history,
         &text,
-        Vec::new(),
+        parts,
         &host.tools,
         provider,
         host.store.clone(),
@@ -497,19 +637,26 @@ async fn handle_event(
             call_id,
             name,
             summary,
+            raw_input,
             ..
-        } => SessionUpdate::ToolCall(
-            ToolCall::new(ToolCallId::new(call_id.0), summary)
+        } => {
+            let mut tc = ToolCall::new(ToolCallId::new(call_id.0), summary)
+                .name(name.clone())
                 .kind(ToolKind::Other)
                 .status(ToolCallStatus::InProgress)
-                .meta(tantra_meta(json!({ "tool": name }))),
-        ),
+                .meta(tantra_meta(json!({ "tool": name })));
+            if let Some(input) = raw_input {
+                tc = tc.raw_input(truncate_json_structurally(&input, MAX_TOOL_OUTPUT_BYTES));
+            }
+            SessionUpdate::ToolCall(tc)
+        }
         SessionEvent::ToolFinished {
             call_id,
             name,
             outcome,
             elapsed_ms,
             blocks,
+            raw_output,
             ..
         } => {
             let (status, detail) = match outcome {
@@ -519,16 +666,20 @@ async fn handle_event(
                 _ => (ToolCallStatus::Failed, "failed".to_string()),
             };
             let blocks_v = serde_json::to_value(&blocks).unwrap_or_else(|_| json!([]));
+            let mut fields = ToolCallUpdateFields::new()
+                .name(name.clone())
+                .status(status)
+                .content(vec![ToolCallContent::from(detail)]);
+            if let Some(output) = raw_output {
+                fields =
+                    fields.raw_output(truncate_json_structurally(&output, MAX_TOOL_OUTPUT_BYTES));
+            }
             SessionUpdate::ToolCallUpdate(
-                ToolCallUpdate::new(
-                    ToolCallId::new(call_id.0),
-                    ToolCallUpdateFields::new()
-                        .status(status)
-                        .content(vec![ToolCallContent::from(detail)]),
-                )
-                .meta(tantra_meta(
-                    json!({ "blocks": blocks_v, "elapsedMs": elapsed_ms, "tool": name }),
-                )),
+                ToolCallUpdate::new(ToolCallId::new(call_id.0), fields).meta(tantra_meta(json!({
+                    "blocks": blocks_v,
+                    "elapsedMs": elapsed_ms,
+                    "tool": name
+                }))),
             )
         }
         SessionEvent::PermissionRequested(mut prompt) => {
@@ -597,7 +748,15 @@ async fn ask_permission(
         Ok(resp) => match resp.outcome {
             RequestPermissionOutcome::Selected(s) => match &*s.option_id.0 {
                 "allow_once" => PermissionDecision::AllowOnce,
-                "allow_always" if allow_session_grant => PermissionDecision::AllowForSession,
+                "allow_always" if allow_session_grant => {
+                    tracing::info!(
+                        session_id = %sid.0,
+                        tool = %tool,
+                        decision = "allow_always",
+                        "acp session permission granted"
+                    );
+                    PermissionDecision::AllowForSession
+                }
                 "allow_always" => PermissionDecision::AllowOnce,
                 _ => deny(),
             },
@@ -610,6 +769,7 @@ async fn ask_permission(
 async fn ext_method(
     host: &AgentHost,
     sessions: &Sessions,
+    binder: Option<&dyn SessionBinder>,
     method: &str,
     params: &Value,
 ) -> Result<Value, Error> {
@@ -632,7 +792,16 @@ async fn ext_method(
                 .get_mut(sid)
                 .ok_or_else(|| invalid("unknown session"))?;
             st.model = model.to_string();
+            st.last_active = Instant::now();
             Ok(json!({ "model": model }))
+        }
+        "_tantra/close_session" => {
+            let sid = params
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| invalid("missing sessionId"))?;
+            close_session_by_id(sessions, binder, sid).await?;
+            Ok(json!({ "closed": true, "sessionId": sid }))
         }
         _ => Err(Error::method_not_found()),
     }

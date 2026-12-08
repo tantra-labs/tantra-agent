@@ -2207,30 +2207,112 @@ async fn test_strategy_chat_tools_execution() {
             .contains("Overfitting Risk")
     );
 
-    // 3. TradeSuggestionTool
+    // 3. TradeSuggestionTool (Plan 0014: unavailable default fails honestly + typed TradePlanPort)
     let sugg_tool = TradeSuggestionTool::new();
     assert_eq!(sugg_tool.spec().name, "strategy_suggest");
     assert_eq!(sugg_tool.traits().risk, ToolRisk::ReadOnly);
+    assert!(sugg_tool.traits().untrusted_output);
 
-    let sugg_out = sugg_tool
+    let unavail = sugg_tool
         .execute(
             serde_json::json!({
-                "strategy": "turtle_breakout",
+                "strategy": "ee_plus",
                 "symbol": "NSE:NIFTY50-INDEX",
                 "risk_pct": "1.0"
             }),
             dummy_tool_context(),
         )
         .await
-        .expect("strategy_suggest should succeed");
+        .expect_err("unwired TradeSuggestionTool must fail honestly");
+    assert!(unavail.to_string().contains("strategy_suggest"));
+    assert!(unavail.to_string().contains("unavailable"));
 
+    // Negative: float capital or unknown override field rejected before port invocation.
+    let bad_float = sugg_tool
+        .execute(
+            serde_json::json!({
+                "strategy": "ee_plus",
+                "symbol": "NSE:RELIANCE-EQ",
+                "capital": 100000.5
+            }),
+            dummy_tool_context(),
+        )
+        .await
+        .expect_err("float capital must fail closed");
+    assert!(matches!(
+        bad_float,
+        tantra_agent_core::ToolError::InvalidArguments { .. }
+    ));
+
+    let bad_override = sugg_tool
+        .execute(
+            serde_json::json!({
+                "strategy": "ee_plus",
+                "symbol": "NSE:RELIANCE-EQ",
+                "overrides": { "unknown_override_key": true }
+            }),
+            dummy_tool_context(),
+        )
+        .await
+        .expect_err("unknown override field must fail closed");
+    assert!(matches!(
+        bad_override,
+        tantra_agent_core::ToolError::InvalidArguments { .. }
+    ));
+
+    // Golden mock TradePlanPort wiring returns typed TradePlan under "strategy_suggest".
+    struct MockPlanPort;
+    #[async_trait::async_trait]
+    impl tantra_agent_core::TradePlanPort for MockPlanPort {
+        async fn plan(
+            &self,
+            _request: tantra_agent_core::TradePlanRequest,
+        ) -> Result<tantra_research::TradePlan, tantra_agent_core::ResearchPortError> {
+            Ok(tantra_research::TradePlan {
+                instrument: tantra_core::InstrumentId::parse_qualified("NSE:RELIANCE-EQ").unwrap(),
+                side: tantra_core::OrderSide::Buy,
+                entry: tantra_core::Price::new(Decimal::new(2950, 0)),
+                initial_stop: tantra_core::Price::new(Decimal::new(2900, 0)),
+                risk_per_unit: Decimal::new(50, 0),
+                quantity: tantra_core::Quantity::new(Decimal::new(200, 0)),
+                risk_at_stake: tantra_core::Money::inr(Decimal::new(10000, 0)),
+                targets: vec![],
+                trail: tantra_research::TrailSpec {
+                    rule: tantra_research::TrailRule::Swing,
+                    activation_after_r: Decimal::new(15, 1),
+                    breakeven_after: None,
+                    time_stop: None,
+                },
+                reward_risk: Decimal::new(2, 0),
+                spec_version: 1,
+                rationale: "Mock golden plan".into(),
+            })
+        }
+        async fn presets(
+            &self,
+        ) -> Result<Vec<tantra_agent_core::TradePlanPresetInfo>, tantra_agent_core::ResearchPortError>
+        {
+            Ok(vec![])
+        }
+    }
+
+    let wired_sugg = TradeSuggestionTool::with_plan_port(Arc::new(MockPlanPort));
+    let sugg_out = wired_sugg
+        .execute(
+            serde_json::json!({
+                "strategy": "ee_plus",
+                "symbol": "NSE:RELIANCE-EQ",
+                "capital": "1000000",
+                "risk_pct": "1.0"
+            }),
+            dummy_tool_context(),
+        )
+        .await
+        .expect("wired strategy_suggest should succeed");
     assert!(sugg_out.ok);
-    assert_eq!(sugg_out.payload["signal"]["bias"], "BUY / LONG");
-    assert!(sugg_out.payload["sizing"]["quantity"].as_u64().unwrap() > 0);
-    assert!(
-        sugg_out.payload["statutory_charges"]["total_charges"].is_number()
-            || sugg_out.payload["statutory_charges"]["total_charges"].is_string()
-    );
+    assert_eq!(sugg_out.tool, "strategy_suggest");
+    assert_eq!(sugg_out.payload["entry"], "2950");
+    assert_eq!(sugg_out.payload["quantity"], "200");
 
     // 4. Registration in ToolRegistry
     let mut reg = ToolRegistry::new();

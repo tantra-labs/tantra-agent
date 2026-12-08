@@ -7,7 +7,7 @@ pub mod client;
 pub mod error;
 pub mod meta;
 
-pub use agent::{AgentHost, serve};
+pub use agent::{AgentHost, DEFAULT_SESSION_IDLE_TTL, serve, serve_with_idle_ttl};
 pub use binder::SessionBinder;
 pub use catalog::{CatalogError, ModelCatalog, ModelInfo, StaticCatalog};
 pub use client::{

@@ -13,6 +13,7 @@ name = "tantra_agent_chat_tools"
 [dependencies]
 tantra-core = { workspace = true }
 tantra-ledger = { workspace = true }
+tantra-research = { workspace = true }
 tantra-agent-core = { workspace = true }
 tantra-agent-chat = { workspace = true }
 tantra-agent-tools = { workspace = true }

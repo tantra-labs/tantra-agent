@@ -7,6 +7,7 @@
 //! Hardening: explicit timeouts, TLS verification left on, bounded response bodies, and the
 //! bearer token (if any) is never logged or included in errors.
 
+use std::future::Future;
 use std::time::Duration;
 
 use serde::Serialize;
@@ -20,6 +21,20 @@ use tantra_agent_core::strategy_loop::{
     StrategyHedgeRequest, StrategyLoopEvalRequest, StrategyLoopPort, StrategyLoopPortError,
     StrategyLoopSweepRequest,
 };
+
+tokio::task_local! {
+    static CALLER_BEARER_TOKEN: Option<String>;
+}
+
+/// Run an async future with an explicit per-request caller bearer token forwarded by
+/// [`RuntimeLibraryClient`] instead of any static process-wide token.
+pub async fn with_caller_token<F>(token: Option<String>, fut: F) -> F::Output
+where
+    F: Future,
+{
+    let sanitized = token.filter(|t| !t.trim().is_empty());
+    CALLER_BEARER_TOKEN.scope(sanitized, fut).await
+}
 
 /// Routes this client calls as `(METHOD, path)`, relative to `/api/v2`, in OpenAPI `{param}`
 /// spelling. Checked against the runtime's `openapi.v2.json` by `tests/runtime_contract.rs`.
@@ -41,6 +56,7 @@ pub const RUNTIME_ROUTES: &[(&str, &str)] = &[
 pub const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 
 /// HTTP client for the runtime's library routes.
+#[derive(Clone)]
 pub struct RuntimeLibraryClient {
     http: reqwest::Client,
     base_url: String,
@@ -74,6 +90,16 @@ impl RuntimeLibraryClient {
             token: token.filter(|t| !t.is_empty()),
             max_response_bytes: MAX_RESPONSE_BYTES,
         })
+    }
+
+    /// Return a client sharing the underlying connection pool and config but forwarding `token`.
+    pub fn with_token(&self, token: Option<String>) -> Self {
+        Self {
+            http: self.http.clone(),
+            base_url: self.base_url.clone(),
+            token: token.filter(|t| !t.trim().is_empty()),
+            max_response_bytes: self.max_response_bytes,
+        }
     }
 
     /// Override the response size cap (primarily for tests).
@@ -133,8 +159,16 @@ impl RuntimeLibraryClient {
         Some(c)
     }
 
+    fn effective_token(&self) -> Option<String> {
+        CALLER_BEARER_TOKEN
+            .try_with(Clone::clone)
+            .ok()
+            .flatten()
+            .or_else(|| self.token.clone())
+    }
+
     fn authed(&self, rb: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-        match &self.token {
+        match self.effective_token() {
             Some(t) => rb.bearer_auth(t),
             None => rb,
         }

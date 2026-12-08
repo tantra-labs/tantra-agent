@@ -15,8 +15,8 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use tantra_agent_analytics::{
-    ChangePointConfig, CopulaConfig, CopulaFamily, FactorReturnPanel, HmmConfig,
-    PermutationTestConfig, PortfolioHolding, compute_factor_attribution,
+    ChangePointConfig, CopulaConfig, CopulaFamily, FactorReturnPanel, HmmConfig, PboConfig,
+    PermutationTestConfig, PortfolioHolding, compute_factor_attribution, compute_pbo,
     detect_cusum_change_points, evaluate_walk_forward, factor_attribution_blocks,
     fit_bivariate_copula, fit_cross_sectional_factor_model, fit_garch11, fit_gaussian_hmm,
     permutation_test_sharpe, simulate_bootstrap, test_engle_granger,
@@ -135,7 +135,7 @@ pub fn list_tool_definitions() -> Vec<serde_json::Value> {
         }),
         json!({
             "name": "evaluate_metrics",
-            "description": "Computes un-cherrypicked statistics: Sharpe, Sortino, Max Drawdown, Win Rate, OTR, DSR, PBO",
+            "description": "Computes exact-Decimal statistics (Sharpe, Sortino, Max Drawdown, Win Rate, DSR, plus OTR when order/fill counts are given and CSCV PBO when trial_returns are given). Monetary and rate fields must be decimal strings.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -147,27 +147,40 @@ pub fn list_tool_definitions() -> Vec<serde_json::Value> {
                                 "timestamp": { "type": "string" },
                                 "instrument": { "type": "string" },
                                 "side": { "type": "string" },
-                                "quantity": { "type": "number" },
-                                "price": { "type": "number" },
-                                "pnl": { "type": "number" }
+                                "quantity": { "type": "string", "description": "Decimal string" },
+                                "price": { "type": "string", "description": "Decimal string" },
+                                "pnl": { "type": "string", "description": "Decimal string (JSON numbers are rejected)" },
+                                "orders_count": { "type": "integer", "minimum": 0 },
+                                "fills_count": { "type": "integer", "minimum": 0 }
                             },
-                            "required": ["timestamp", "instrument", "side", "quantity", "price", "pnl"]
+                            "required": ["pnl"]
                         }
                     },
                     "risk_engine_state": {
                         "type": "object",
                         "properties": {
-                            "daily_loss": { "type": "number" },
-                            "cumulative_turnover": { "type": "number" },
-                            "cumulative_pnl": { "type": "number" }
+                            "daily_loss": { "type": "string" },
+                            "cumulative_turnover": { "type": "string" },
+                            "cumulative_pnl": { "type": "string" }
                         }
                     },
                     "config": {
                         "type": "object",
                         "properties": {
-                            "risk_free_rate": { "type": "number" },
-                            "periods_per_year": { "type": "integer" },
-                            "num_trials": { "type": "integer" }
+                            "risk_free_rate": { "type": "string", "description": "Annual risk-free rate as Decimal string (default \"0.06\")" },
+                            "periods_per_year": { "type": "integer", "minimum": 1 },
+                            "num_trials": { "type": "integer", "minimum": 1 },
+                            "trial_sharpe_variance": { "type": "string", "description": "Decimal string (default \"1\")" },
+                            "orders_count": { "type": "integer", "minimum": 0 },
+                            "fills_count": { "type": "integer", "minimum": 1 },
+                            "trial_returns": {
+                                "type": "array",
+                                "items": {
+                                    "type": "array",
+                                    "items": { "type": "string", "description": "Decimal string return" }
+                                }
+                            },
+                            "pbo_slices": { "type": "integer", "minimum": 4 }
                         }
                     }
                 },
@@ -750,7 +763,7 @@ pub fn list_tool_definitions() -> Vec<serde_json::Value> {
                     },
                     "category": {
                         "type": "string",
-                        "enum": ["market", "technicals", "scanner", "analytics", "allocation", "derivatives", "regimes", "volatility", "research", "ledger", "discovery", "all"],
+                        "enum": ["market", "technicals", "scanner", "screener", "alerts", "trade", "analytics", "allocation", "derivatives", "regimes", "volatility", "research", "ledger", "discovery", "all"],
                         "default": "all",
                         "description": "Filter results by tool category"
                     }
@@ -895,7 +908,335 @@ pub fn list_tool_definitions() -> Vec<serde_json::Value> {
     ]
     .into_iter()
     .chain(strategy_loop_tool_definitions())
+    .chain(screener_and_trade_plan_tool_definitions())
     .collect()
+}
+
+fn screener_and_trade_plan_tool_definitions() -> Vec<serde_json::Value> {
+    let instruments_prop = json!({
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 200,
+        "items": { "type": "string", "description": "Qualified instrument id e.g. NSE:RELIANCE-EQ" }
+    });
+    vec![
+        json!({
+            "name": "screen_catalog",
+            "category": "screener",
+            "description": "Browse market screening catalog presets filtered by category or keyword. Untrusted data.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "category": { "type": "string" },
+                    "query": { "type": "string" }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "metric_search",
+            "category": "screener",
+            "description": "Search available screener metrics and filter fields by name or slug.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100 }
+                },
+                "required": ["query"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "screen_run",
+            "category": "screener",
+            "description": "Execute a full-universe market screen from a catalog preset or inline ScreenerFilterGroup AST. Large results export to a session-scoped $tantra/ref handle with bounded inline preview.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "preset_id": { "type": "string" },
+                    "group": { "type": "object" },
+                    "universe": { "type": "string" },
+                    "sort": { "type": "object" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 500 }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "universe_resolve",
+            "category": "screener",
+            "description": "Resolve constituents for a named market universe at an optional point-in-time RFC3339 timestamp.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string" },
+                    "as_of": { "type": "string", "description": "RFC3339 timestamp" }
+                },
+                "required": ["name"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "classification_lookup",
+            "category": "screener",
+            "description": "Look up sector, industry, market-cap bucket, and index memberships for instruments.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "instruments": instruments_prop.clone()
+                },
+                "required": ["instruments"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "qvm_score",
+            "category": "screener",
+            "description": "Fetch exact-Decimal Quality/Value/Momentum (QVM) composite scores for instruments.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "instruments": instruments_prop.clone(),
+                    "as_of": { "type": "string", "description": "RFC3339 timestamp" }
+                },
+                "required": ["instruments"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "alert_preset_list",
+            "category": "alerts",
+            "description": "List pre-configured Alpha-Alert notification preset packs.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "category": { "type": "string" }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "alert_preset_subscribe",
+            "category": "alerts",
+            "description": "Subscribe the current caller to an Alpha-Alert preset pack over target universes or watchlists.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "preset_id": { "type": "string" },
+                    "universes": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+                    "delivery_mode": { "type": "string" },
+                    "channels": { "type": "array", "items": { "type": "string" } },
+                    "workspace_id": { "type": "string" }
+                },
+                "required": ["preset_id", "universes", "delivery_mode"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "alert_rule_create",
+            "category": "alerts",
+            "description": "Create a caller-scoped Alpha-Alert rule (ScreenEdge, EventMatch, or PriceThreshold).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string" },
+                    "universes": { "type": "array", "items": { "type": "string" } },
+                    "condition": { "type": "object" },
+                    "frequency": { "type": "string" },
+                    "delivery": { "type": "array", "items": { "type": "string" } },
+                    "cooldown_secs": { "type": "integer", "minimum": 0 },
+                    "workspace_id": { "type": "string" }
+                },
+                "required": ["name", "universes", "condition", "frequency"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "alert_rule_list",
+            "category": "alerts",
+            "description": "List Alpha-Alert rules scoped to the current caller.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "universe": { "type": "string" },
+                    "workspace_id": { "type": "string" },
+                    "enabled": { "type": "boolean" }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "alert_rule_update",
+            "category": "alerts",
+            "description": "Update an existing caller-owned Alpha-Alert rule.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "rule_id": { "type": "string" },
+                    "name": { "type": "string" },
+                    "universes": { "type": "array", "items": { "type": "string" } },
+                    "frequency": { "type": "string" },
+                    "enabled": { "type": "boolean" }
+                },
+                "required": ["rule_id"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "alert_rule_snooze",
+            "category": "alerts",
+            "description": "Snooze an Alpha-Alert rule until the given RFC3339 timestamp.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "rule_id": { "type": "string" },
+                    "until": { "type": "string", "description": "RFC3339 timestamp" }
+                },
+                "required": ["rule_id", "until"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "alert_rule_delete",
+            "category": "alerts",
+            "description": "Delete a caller-owned Alpha-Alert rule.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "rule_id": { "type": "string" }
+                },
+                "required": ["rule_id"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "alert_events_list",
+            "category": "alerts",
+            "description": "List fired Alpha-Alert events visible to the current caller.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "rule_id": { "type": "string" },
+                    "workspace_id": { "type": "string" },
+                    "since": { "type": "string", "description": "RFC3339 timestamp" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 200 }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "alert_digest_prefs",
+            "category": "alerts",
+            "description": "Update Alpha-Alert digest preferences (mode, channels, quiet_hours) for the current caller.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "mode": { "type": "string", "enum": ["immediate", "hourly", "daily_eod"] },
+                    "channels": { "type": "array", "items": { "type": "string" } },
+                    "quiet_hours": { "type": "string" }
+                },
+                "required": ["mode", "channels"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "watchlist_create",
+            "category": "alerts",
+            "description": "Create a caller-scoped instrument watchlist.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string" },
+                    "instruments": instruments_prop.clone()
+                },
+                "required": ["name", "instruments"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "watchlist_list",
+            "category": "alerts",
+            "description": "List watchlists owned by the current caller.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "watchlist_add",
+            "category": "alerts",
+            "description": "Add instruments to a caller-owned watchlist.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "watchlist_id": { "type": "string" },
+                    "instruments": instruments_prop.clone()
+                },
+                "required": ["watchlist_id", "instruments"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "watchlist_remove",
+            "category": "alerts",
+            "description": "Remove instruments from a caller-owned watchlist.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "watchlist_id": { "type": "string" },
+                    "instruments": instruments_prop
+                },
+                "required": ["watchlist_id", "instruments"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "trade_plan",
+            "category": "trade",
+            "description": "Build a typed, risk-sized, tick-snapped TradePlan via TradePlanPort from canonical presets and strict closed overrides (Decimal strings only). Read-only; never places an order.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "symbol": { "type": "string" },
+                    "preset": { "type": "string" },
+                    "capital": { "type": "string", "description": "Decimal string" },
+                    "risk_pct": { "type": "string", "description": "Decimal string" },
+                    "use_pattern": { "type": "boolean" },
+                    "overrides": { "type": "object" }
+                },
+                "required": ["symbol", "preset"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "trade_plan_presets",
+            "category": "trade",
+            "description": "List canonical trade-plan presets exposed by tantra-core / tantra-research SSOT.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "chart_patterns",
+            "category": "market",
+            "description": "Scan historical bars for structural chart patterns (ChartPattern) via PatternPort.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "symbol": { "type": "string" },
+                    "timeframe": { "type": "string" },
+                    "lookback_bars": { "type": "integer", "minimum": 1, "maximum": 5000 },
+                    "include_forming": { "type": "boolean" }
+                },
+                "required": ["symbol", "timeframe"],
+                "additionalProperties": false
+            }
+        }),
+    ]
 }
 
 fn strategy_loop_eval_properties() -> serde_json::Value {
@@ -1219,21 +1560,22 @@ impl Default for MetricsCalculatorService {
     }
 }
 
-/// Parses a JSON number into an exact `Decimal` from its string form.
-fn json_decimal(v: &serde_json::Value) -> Option<Decimal> {
-    let serde_json::Value::Number(n) = v else {
-        return None;
+/// Parse a strictly string-encoded `Decimal`; rejects JSON numbers/floats on financial fields.
+fn strict_decimal_string(v: &serde_json::Value, field: &str) -> Result<Decimal, McpError> {
+    let serde_json::Value::String(s) = v else {
+        return Err(McpError::InvalidArguments(format!(
+            "{field} must be a decimal string (JSON numbers are rejected)"
+        )));
     };
-    let s = n.to_string();
-    Decimal::from_str(&s)
-        .or_else(|_| Decimal::from_scientific(&s))
-        .ok()
+    let trimmed = s.trim();
+    Decimal::from_str(trimmed)
+        .or_else(|_| Decimal::from_scientific(trimmed))
+        .map_err(|_| McpError::InvalidArguments(format!("{field} is not a valid decimal string")))
 }
 
-/// Rounds to `dp` places in `Decimal`, then converts to `f64` for JSON only.
-fn decimal_json_f64(v: Decimal, dp: u32) -> f64 {
-    // f64 only at the JSON boundary.
-    v.round_dp(dp).to_f64().unwrap_or(0.0)
+/// Format a `Decimal` rounded to `dp` places as a normalized wire string (zero floats).
+fn decimal_wire(v: Decimal, dp: u32) -> String {
+    v.round_dp(dp).normalize().to_string()
 }
 
 impl MetricsCalculatorService {
@@ -1251,18 +1593,22 @@ impl MetricsCalculatorService {
             .as_array()
             .ok_or_else(|| McpError::InvalidArguments("trade_log must be an array".to_string()))?;
 
-        // 6% Indian risk-free rate default
-        let risk_free_rate = config
-            .and_then(|c| c.get("risk_free_rate"))
-            .and_then(json_decimal)
-            .unwrap_or_else(|| Decimal::new(6, 2));
+        // Validate optional config decimal fields strictly as Decimal strings.
+        let risk_free_rate = match config.and_then(|c| c.get("risk_free_rate")) {
+            Some(v) => strict_decimal_string(v, "config.risk_free_rate")?,
+            None => Decimal::new(6, 2),
+        };
 
-        let periods_per_year = Decimal::from(
-            config
-                .and_then(|c| c.get("periods_per_year"))
-                .and_then(|v| v.as_i64())
-                .unwrap_or(252),
-        );
+        let periods_per_year_i64 = config
+            .and_then(|c| c.get("periods_per_year"))
+            .and_then(|v| v.as_i64())
+            .unwrap_or(252);
+        if periods_per_year_i64 <= 0 {
+            return Err(McpError::InvalidArguments(
+                "config.periods_per_year must be positive".to_string(),
+            ));
+        }
+        let periods_per_year = Decimal::from(periods_per_year_i64);
 
         let num_trials = config
             .and_then(|c| c.get("num_trials"))
@@ -1270,28 +1616,57 @@ impl MetricsCalculatorService {
             .unwrap_or(1)
             .max(1);
 
-        let trial_sharpe_variance = config
-            .and_then(|c| c.get("trial_sharpe_variance"))
-            .and_then(json_decimal)
-            .unwrap_or(Decimal::ONE);
+        let trial_sharpe_variance = match config.and_then(|c| c.get("trial_sharpe_variance")) {
+            Some(v) => strict_decimal_string(v, "config.trial_sharpe_variance")?,
+            None => Decimal::ONE,
+        };
+
+        let cfg_orders = config
+            .and_then(|c| c.get("orders_count"))
+            .and_then(|v| v.as_u64());
+        let cfg_fills = config
+            .and_then(|c| c.get("fills_count"))
+            .and_then(|v| v.as_u64());
 
         if trades_arr.is_empty() {
             return Ok(json!({
-                "sharpe": 0.0,
-                "sortino": 0.0,
-                "max_drawdown": 0.0,
-                "win_rate": 0.0,
-                "otr": 0.0,
-                "dsr": 0.0,
-                "pbo": 1.0,
+                "sharpe": "0",
+                "sortino": "0",
+                "max_drawdown": "0",
+                "win_rate": "0",
+                "dsr": "0",
+                "expected_max_sharpe": "0",
                 "total_trades": 0
             }));
         }
 
-        let pnls: Vec<Decimal> = trades_arr
-            .iter()
-            .map(|t| t.get("pnl").and_then(json_decimal).unwrap_or(Decimal::ZERO))
-            .collect();
+        let mut pnls = Vec::with_capacity(trades_arr.len());
+        let mut log_orders: u64 = 0;
+        let mut log_fills: u64 = 0;
+        let mut has_log_counts = false;
+        for (idx, t) in trades_arr.iter().enumerate() {
+            let pnl_val = t.get("pnl").ok_or_else(|| {
+                McpError::InvalidArguments(format!("trade_log[{idx}].pnl is required"))
+            })?;
+            pnls.push(strict_decimal_string(
+                pnl_val,
+                &format!("trade_log[{idx}].pnl"),
+            )?);
+            if let Some(px) = t.get("price") {
+                let _ = strict_decimal_string(px, &format!("trade_log[{idx}].price"))?;
+            }
+            if let Some(qty) = t.get("quantity") {
+                let _ = strict_decimal_string(qty, &format!("trade_log[{idx}].quantity"))?;
+            }
+            if let (Some(o), Some(f)) = (
+                t.get("orders_count").and_then(|v| v.as_u64()),
+                t.get("fills_count").and_then(|v| v.as_u64()),
+            ) {
+                log_orders = log_orders.saturating_add(o);
+                log_fills = log_fills.saturating_add(f);
+                has_log_counts = true;
+            }
+        }
 
         let n = Decimal::from(pnls.len() as u64);
         let winners = pnls.iter().filter(|p| **p > Decimal::ZERO).count();
@@ -1300,13 +1675,11 @@ impl MetricsCalculatorService {
         let rf_per_period = risk_free_rate / periods_per_year;
         let series = QuantSeries::new(pnls.clone());
 
-        // Zero-dispersion / insufficient data map to 0, as before.
         let sharpe =
             tantra_core::sharpe_ratio(&series, rf_per_period, periods_per_year).unwrap_or_default();
         let sortino = tantra_core::sortino_ratio(&series, rf_per_period, periods_per_year)
             .unwrap_or_default();
 
-        // Absolute (currency) max drawdown on cumulative P&L; peak starts at 0.
         let overflow = || McpError::InvalidArguments("pnl magnitude overflows Decimal".into());
         let mut peak = Decimal::ZERO;
         let mut equity = Decimal::ZERO;
@@ -1322,9 +1695,6 @@ impl MetricsCalculatorService {
             }
         }
 
-        // Order-to-Trade Ratio (OTR): 1 fill per trade record
-        let otr = Decimal::ONE;
-
         // Deflated Sharpe Ratio (Bailey & Lopez de Prado 2014), from core.
         let dsr_result = tantra_core::compute_dsr(
             sharpe,
@@ -1338,29 +1708,73 @@ impl MetricsCalculatorService {
         let dsr = dsr_result.dsr;
         let expected_max_sr = dsr_result.expected_max_sharpe;
 
-        // Probability of Backtest Overfitting (PBO) heuristic:
-        // higher DSR and higher trials yield lower PBO.
-        let pbo = if num_trials <= 1 {
-            if dsr >= Decimal::new(95, 2) {
-                Decimal::new(5, 2)
-            } else {
-                Decimal::new(25, 2)
-            }
-        } else {
-            (Decimal::ONE - dsr).clamp(Decimal::ZERO, Decimal::ONE)
-        };
+        let mut out = serde_json::Map::new();
+        out.insert("sharpe".into(), json!(decimal_wire(sharpe, 4)));
+        out.insert("sortino".into(), json!(decimal_wire(sortino, 4)));
+        out.insert("max_drawdown".into(), json!(decimal_wire(max_dd, 4)));
+        out.insert("win_rate".into(), json!(decimal_wire(win_rate, 2)));
+        out.insert("dsr".into(), json!(decimal_wire(dsr, 4)));
+        out.insert(
+            "expected_max_sharpe".into(),
+            json!(decimal_wire(expected_max_sr, 4)),
+        );
+        out.insert("total_trades".into(), json!(trades_arr.len()));
 
-        Ok(json!({
-            "sharpe": decimal_json_f64(sharpe, 4),
-            "sortino": decimal_json_f64(sortino, 4),
-            "max_drawdown": decimal_json_f64(max_dd, 4),
-            "win_rate": decimal_json_f64(win_rate, 2),
-            "otr": decimal_json_f64(otr, 4),
-            "dsr": decimal_json_f64(dsr, 4),
-            "pbo": decimal_json_f64(pbo, 4),
-            "total_trades": trades_arr.len(),
-            "expected_max_sharpe": decimal_json_f64(expected_max_sr, 4)
-        }))
+        // Order-to-Trade Ratio: only emitted when actual order/fill counts are provided.
+        let otr_pair = match (cfg_orders, cfg_fills) {
+            (Some(o), Some(f)) => Some((o, f)),
+            _ if has_log_counts => Some((log_orders, log_fills)),
+            _ => None,
+        };
+        if let Some((orders, fills)) = otr_pair {
+            if fills == 0 {
+                return Err(McpError::InvalidArguments(
+                    "fills_count must be > 0 to compute OTR".to_string(),
+                ));
+            }
+            let otr = Decimal::from(orders) / Decimal::from(fills);
+            out.insert("otr".into(), json!(decimal_wire(otr, 4)));
+        }
+
+        // Probability of Backtest Overfitting: CSCV estimate via analytics when trial_returns supplied.
+        if let Some(trials_val) = config.and_then(|c| c.get("trial_returns")) {
+            let matrix = trials_val.as_array().ok_or_else(|| {
+                McpError::InvalidArguments("config.trial_returns must be an array of series".into())
+            })?;
+            let mut series_mat = Vec::with_capacity(matrix.len());
+            for (r_idx, row_val) in matrix.iter().enumerate() {
+                let row = row_val.as_array().ok_or_else(|| {
+                    McpError::InvalidArguments(format!(
+                        "config.trial_returns[{r_idx}] must be an array"
+                    ))
+                })?;
+                let mut f_row = Vec::with_capacity(row.len());
+                for (c_idx, cell) in row.iter().enumerate() {
+                    let dec = strict_decimal_string(
+                        cell,
+                        &format!("config.trial_returns[{r_idx}][{c_idx}]"),
+                    )?;
+                    f_row.push(dec.to_f64().unwrap_or(0.0));
+                }
+                series_mat.push(f_row);
+            }
+            let num_slices = config
+                .and_then(|c| c.get("pbo_slices"))
+                .and_then(|v| v.as_u64())
+                .map(|v| v as usize)
+                .unwrap_or(8);
+            let pbo_res = compute_pbo(
+                &series_mat,
+                PboConfig {
+                    num_slices,
+                    ..PboConfig::default()
+                },
+            );
+            let pbo_dec = Decimal::from_f64_retain(pbo_res.pbo).unwrap_or(Decimal::ZERO);
+            out.insert("pbo".into(), json!(decimal_wire(pbo_dec, 4)));
+        }
+
+        Ok(serde_json::Value::Object(out))
     }
 }
 

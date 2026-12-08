@@ -314,3 +314,61 @@ pub fn create_presentation_tools() -> Vec<Arc<dyn ChatTool>> {
 pub fn register_presentation_tools(registry: &mut ToolRegistry) {
     registry.register_all(create_presentation_tools());
 }
+
+use crate::screener::{AlphaAlertTool, CatalogScreenTool, WatchlistTool};
+use tantra_agent_core::{AlertRulePort, ScreenerPort, TradePlanPort, UniversePort, WatchlistPort};
+
+/// Bundle of Plan 0013 screener, Alpha-Alert, and watchlist conversational tools.
+pub fn create_screener_tools(
+    screener: Arc<dyn ScreenerPort>,
+    universe: Arc<dyn UniversePort>,
+    alerts: Arc<dyn AlertRulePort>,
+    watchlists: Arc<dyn WatchlistPort>,
+) -> Vec<Arc<dyn ChatTool>> {
+    vec![
+        Arc::new(CatalogScreenTool::new(screener, universe)),
+        Arc::new(AlphaAlertTool::new(alerts)),
+        Arc::new(WatchlistTool::new(watchlists)),
+    ]
+}
+
+/// Register the 3 Plan 0013 screener/alert/watchlist tools into a registry.
+pub fn register_screener_tools(
+    registry: &mut ToolRegistry,
+    screener: Arc<dyn ScreenerPort>,
+    universe: Arc<dyn UniversePort>,
+    alerts: Arc<dyn AlertRulePort>,
+    watchlists: Arc<dyn WatchlistPort>,
+) {
+    registry.register_all(create_screener_tools(
+        screener, universe, alerts, watchlists,
+    ));
+}
+
+/// Bundle of the 3 strategy advisory tools with an explicit Plan 0014 [`TradePlanPort`].
+pub fn create_strategy_tools_with_plan_port(
+    runner: Option<Arc<dyn StrategyRunner>>,
+    plan_port: Arc<dyn TradePlanPort>,
+) -> Vec<Arc<dyn ChatTool>> {
+    match runner {
+        Some(r) => vec![
+            Arc::new(StrategyRunTool::with_runner(Arc::clone(&r))),
+            Arc::new(StrategyTuneTool::with_runner(Arc::clone(&r))),
+            Arc::new(TradeSuggestionTool::with_ports(Some(r), plan_port)),
+        ],
+        None => vec![
+            Arc::new(StrategyRunTool::new()),
+            Arc::new(StrategyTuneTool::new()),
+            Arc::new(TradeSuggestionTool::with_plan_port(plan_port)),
+        ],
+    }
+}
+
+/// Register the 3 strategy tools with an explicit Plan 0014 [`TradePlanPort`].
+pub fn register_strategy_tools_with_plan_port(
+    registry: &mut ToolRegistry,
+    runner: Option<Arc<dyn StrategyRunner>>,
+    plan_port: Arc<dyn TradePlanPort>,
+) {
+    registry.register_all(create_strategy_tools_with_plan_port(runner, plan_port));
+}

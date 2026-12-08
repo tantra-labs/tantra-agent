@@ -24,6 +24,7 @@ pub mod lift;
 pub mod market;
 pub mod portfolio;
 pub mod ports;
+pub mod screener;
 pub mod statement;
 pub mod strategy_loop;
 pub mod strategy_manage;
@@ -83,10 +84,16 @@ pub use ports::{
 pub mod strategy;
 
 pub use catalog::{
-    create_presentation_tools, create_strategy_loop_tools, create_strategy_tools,
-    register_presentation_tools, register_strategy_loop_tools, register_strategy_tools,
+    create_presentation_tools, create_screener_tools, create_strategy_loop_tools,
+    create_strategy_tools, create_strategy_tools_with_plan_port, register_presentation_tools,
+    register_screener_tools, register_strategy_loop_tools, register_strategy_tools,
+    register_strategy_tools_with_plan_port,
 };
 pub use ports::strategy::{DefaultStrategyRunner, StrategyRunner};
+pub use screener::{
+    AlphaAlertInput, AlphaAlertTool, CatalogScreenInput, CatalogScreenTool, WatchlistManageInput,
+    WatchlistTool,
+};
 pub use statement::{LedgerStatementInput, LedgerStatementTool};
 pub use strategy::{
     StrategyRunInput, StrategyRunTool, StrategyTuneInput, StrategyTuneTool, TradeSuggestionInput,

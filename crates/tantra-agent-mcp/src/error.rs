@@ -51,6 +51,10 @@ pub enum McpError {
     #[error("Unbacked claim: {0}")]
     UnbackedClaim(String),
 
+    /// Authentication or session ownership error
+    #[error("Unauthorized: {0}")]
+    Unauthorized(String),
+
     /// Internal error
     #[error("Internal error: {0}")]
     Internal(String),
@@ -92,6 +96,22 @@ impl From<tantra_agent_core::strategy_loop::StrategyLoopPortError> for McpError 
             K::Busy => McpError::Busy(e.message),
             K::Timeout => McpError::Timeout(e.message),
             K::Upstream => McpError::Upstream(e.message),
+        }
+    }
+}
+
+impl From<tantra_agent_core::screener_ports::ResearchPortError> for McpError {
+    fn from(e: tantra_agent_core::screener_ports::ResearchPortError) -> Self {
+        use tantra_agent_core::screener_ports::ResearchPortError as R;
+        match e {
+            R::Unavailable {
+                capability,
+                gap_ref,
+            } => McpError::Unavailable(format!("{capability} unavailable (see {gap_ref})")),
+            R::InvalidArgument(msg) => McpError::InvalidArguments(msg),
+            R::NotFound(msg) => McpError::NotFound(msg),
+            R::Internal(msg) => McpError::Internal(msg),
+            other => McpError::Internal(other.to_string()),
         }
     }
 }

@@ -128,19 +128,19 @@ impl TraderLoop {
         Ok(decision)
     }
 
-    /// Run one decision turn and push the result through the pre-trade risk gate.
-    ///
-    /// With a decision audit attached ([`TraderLoop::with_decision_audit`]) the
-    /// decision is persisted before any risk check and the risk outcome is
-    /// persisted afterwards; a failed audit write fails the turn (fail closed).
+    /// Run one decision turn with explicit market context, reference price, and circuit
+    /// band grounding (Gap 0021), pushing the validated decision through `risk_engine`.
     #[allow(clippy::result_large_err)]
-    pub async fn run(
+    pub async fn run_with_context(
         &self,
         risk_engine: &mut RiskEngine,
         now: DateTime<Utc>,
+        market_context_json: &str,
+        reference_price: Option<Price>,
+        price_band: Option<&PriceBand>,
     ) -> Result<Decision, TraderError> {
         let Some((writer, sampling)) = &self.audit else {
-            let decision = self.run_decision(None, None).await?;
+            let decision = self.run_decision(reference_price, price_band).await?;
             self.parser
                 .evaluate_with_risk(&decision, risk_engine, now)?;
             tracing::info!(name = %self.config.name, decision = ?decision, "decision passed risk gate");
@@ -156,7 +156,7 @@ impl TraderLoop {
                 self.config.llm.model_name(),
                 sampling.temperature,
                 sampling.seed,
-                "{}",
+                market_context_json,
                 prompt,
                 raw_response,
                 decision.clone(),
@@ -165,7 +165,7 @@ impl TraderLoop {
 
         let result = self
             .parser
-            .validate_decision(&decision, None, None)
+            .validate_decision(&decision, reference_price, price_band)
             .and_then(|()| self.parser.evaluate_with_risk(&decision, risk_engine, now));
         let outcome = match &result {
             Ok(()) => RiskOutcome::Passed,
@@ -186,5 +186,20 @@ impl TraderLoop {
         );
         result?;
         Ok(decision)
+    }
+
+    /// Run one decision turn and push the result through the pre-trade risk gate.
+    ///
+    /// With a decision audit attached ([`TraderLoop::with_decision_audit`]) the
+    /// decision is persisted before any risk check and the risk outcome is
+    /// persisted afterwards; a failed audit write fails the turn (fail closed).
+    #[allow(clippy::result_large_err)]
+    pub async fn run(
+        &self,
+        risk_engine: &mut RiskEngine,
+        now: DateTime<Utc>,
+    ) -> Result<Decision, TraderError> {
+        self.run_with_context(risk_engine, now, "{}", None, None)
+            .await
     }
 }

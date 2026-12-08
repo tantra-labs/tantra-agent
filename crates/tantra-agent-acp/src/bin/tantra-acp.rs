@@ -9,9 +9,8 @@ use std::sync::Arc;
 use tantra_agent_acp::{AgentHost, ModelCatalog, serve};
 use tantra_agent_chat::{InMemorySessionStore, ToolRegistry, TurnConfig};
 use tantra_agent_chat_tools::catalog::create_strategy_tools;
+use tantra_agent_core::prompt::DEFAULT_CHAT_BASE_PROMPT;
 use tantra_agent_llm::{ConfigCatalog, load_config};
-
-const SYSTEM_PROMPT: &str = "You are Tantra, an intelligent quantitative finance and algorithmic trading assistant for Indian equities (NSE/BSE).";
 
 fn fail(msg: &str) -> ! {
     eprintln!("tantra-acp: {msg}");
@@ -56,7 +55,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut registry = ToolRegistry::new();
     registry.register_all(create_strategy_tools(None));
     let host = Arc::new(AgentHost {
-        system_prompt: SYSTEM_PROMPT.to_string(),
+        system_prompt: DEFAULT_CHAT_BASE_PROMPT.to_string(),
         tools: Arc::new(registry.snapshot()),
         store: Arc::new(InMemorySessionStore::new()),
         catalog: Arc::new(catalog),

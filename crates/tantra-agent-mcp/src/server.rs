@@ -1,16 +1,19 @@
 //! MCP Server and JSON-RPC 2.0 message handling.
 
+use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::sync::Arc;
 use tantra_agent_chat::event::{CallId, TurnId};
 use tantra_agent_chat::permission::ToolRisk;
 use tantra_agent_chat::{PlanContext, ToolContext, ToolSet};
 use tantra_agent_core::indicators::IndicatorCatalog as CoreIndicatorCatalog;
+use tantra_agent_core::jobs::scheduler::Clock;
 use tantra_agent_core::library::{
     IndicatorComputeRequest, IndicatorLibraryPort, LibraryDescribeRequest, LibrarySearchRequest,
     SignalStudyRequest,
 };
+use tantra_agent_core::ref_store::DEFAULT_REF_TTL_SECS;
 use tantra_agent_core::run_jobs::{
     BacktestJobRequest, RunJobPort, SweepJobRequest, validate_run_id,
 };
@@ -19,9 +22,15 @@ use tantra_agent_core::strategy_loop::{
     StrategyLoopSweepRequest, scene_annotation,
 };
 use tantra_agent_core::{
+    AlertDigestPrefs, AlertRulePort, AlertRuleSpec, AlertRuleUpdate, PatternPort,
+    PatternScanRequest, ScreenerPort, TradePlanPort, TradePlanRequest, UniversePort, WatchlistPort,
+};
+use tantra_agent_core::{
     CatalogEntry, DossierSinkError, DossierSinkPort, SessionId, ToolError, ToolOrigin, ToolSpec,
     UnifiedToolCatalog, ViewKind,
 };
+use tantra_core::InstrumentId;
+use tantra_research::{ScreenerFilterGroup, ScreenerScanRequest, SortSpec};
 use tokio::sync::OnceCell;
 
 use crate::chat_bridge::chat_tool_category;
@@ -125,15 +134,23 @@ pub struct McpServer {
     pub derivatives: DerivativesToolService,
     pub volatility: VolatilityToolService,
     pub regime: RegimeToolService,
-    /// Ephemeral data reference store (`$tantra/ref/<uuid>`) for chaining
-    /// large time-series between tools without token roundtrips.
+    /// Ephemeral session-scoped data reference store (`$tantra/ref/<uuid>`) for
+    /// chaining large payloads between tools without token roundtrips.
     pub data_store: DataReferenceStore,
+    /// Injected clock controlling ref expiration in `data_store`.
+    clock: Clock,
     /// Optional indicator library port (HTTP client to the runtime in production).
     library: Option<Arc<dyn IndicatorLibraryPort>>,
     loop_port: Option<Arc<dyn StrategyLoopPort>>,
     run_jobs: Option<Arc<dyn RunJobPort>>,
     dossier_sink: Option<Arc<dyn DossierSinkPort>>,
     decision_audit: Option<Arc<dyn DecisionAuditReader>>,
+    screener: Option<Arc<dyn ScreenerPort>>,
+    universe: Option<Arc<dyn UniversePort>>,
+    alert_rules: Option<Arc<dyn AlertRulePort>>,
+    watchlists: Option<Arc<dyn WatchlistPort>>,
+    trade_plan: Option<Arc<dyn TradePlanPort>>,
+    patterns: Option<Arc<dyn PatternPort>>,
     /// Lazily built library-extended catalog (populated on first use when a port is set).
     library_catalog: OnceCell<CoreIndicatorCatalog>,
     /// Optional in-process chat tools; only read-only ones are exposed over MCP.
@@ -149,6 +166,7 @@ impl Default for McpServer {
 impl McpServer {
     /// Create a new default MCP server instance.
     pub fn new() -> Self {
+        let clock: Clock = Arc::new(Utc::now);
         Self {
             indicator_catalog: IndicatorCatalogService::new(),
             spec_validator: SpecValidatorService::new(None),
@@ -159,15 +177,65 @@ impl McpServer {
             derivatives: DerivativesToolService::new(),
             volatility: VolatilityToolService::new(),
             regime: RegimeToolService::new(),
-            data_store: DataReferenceStore::new(),
+            data_store: DataReferenceStore::with_clock(Arc::clone(&clock)),
+            clock,
             library: None,
             loop_port: None,
             run_jobs: None,
             dossier_sink: None,
             decision_audit: None,
+            screener: None,
+            universe: None,
+            alert_rules: None,
+            watchlists: None,
+            trade_plan: None,
+            patterns: None,
             library_catalog: OnceCell::new(),
             chat_tools: None,
         }
+    }
+
+    /// Override the clock used for ephemeral reference TTLs (primarily for deterministic tests).
+    pub fn with_clock(mut self, clock: Clock) -> Self {
+        self.data_store = DataReferenceStore::with_clock(Arc::clone(&clock));
+        self.clock = clock;
+        self
+    }
+
+    /// Attach a screener port enabling `screen_catalog`, `metric_search`, and `screen_run`.
+    pub fn with_screener_port(mut self, port: Arc<dyn ScreenerPort>) -> Self {
+        self.screener = Some(port);
+        self
+    }
+
+    /// Attach a universe port enabling `universe_resolve`, `classification_lookup`, and `qvm_score`.
+    pub fn with_universe_port(mut self, port: Arc<dyn UniversePort>) -> Self {
+        self.universe = Some(port);
+        self
+    }
+
+    /// Attach a caller-scoped Alpha-Alert port enabling `alert_*` MCP tools.
+    pub fn with_alert_rule_port(mut self, port: Arc<dyn AlertRulePort>) -> Self {
+        self.alert_rules = Some(port);
+        self
+    }
+
+    /// Attach a caller-scoped watchlist port enabling `watchlist_*` MCP tools.
+    pub fn with_watchlist_port(mut self, port: Arc<dyn WatchlistPort>) -> Self {
+        self.watchlists = Some(port);
+        self
+    }
+
+    /// Attach a trade-plan port enabling `trade_plan` and `trade_plan_presets`.
+    pub fn with_trade_plan_port(mut self, port: Arc<dyn TradePlanPort>) -> Self {
+        self.trade_plan = Some(port);
+        self
+    }
+
+    /// Attach a chart-pattern detection port enabling `chart_patterns`.
+    pub fn with_pattern_port(mut self, port: Arc<dyn PatternPort>) -> Self {
+        self.patterns = Some(port);
+        self
     }
 
     /// Attach a chat tool snapshot. Only `ToolRisk::ReadOnly` chat tools are
@@ -239,16 +307,7 @@ impl McpServer {
         };
         let name = entry.spec.name.as_str();
         if entry.origin == ToolOrigin::Quant {
-            match name {
-                "publish_research_dossier" => {
-                    return self.publish_research_dossier(arguments, session).await;
-                }
-                "get_research_dossier" => {
-                    return self.get_research_dossier(arguments, session).await;
-                }
-                _ => {}
-            }
-            return self.call_tool(name, arguments).await;
+            return self.call_tool_inner(name, arguments, session).await;
         }
         let tool = self
             .chat_tools
@@ -275,11 +334,12 @@ impl McpServer {
         );
         let output = tool.execute(arguments, ctx).await.map_err(map_err)?;
         if output.ok {
-            serde_json::to_value(TantraResultEnvelope::ok(
+            let env = serde_json::to_value(TantraResultEnvelope::ok(
                 format!("{name} result"),
                 output.payload,
             ))
-            .map_err(McpError::Json)
+            .map_err(McpError::Json)?;
+            Ok(self.maybe_export_tool_ref(name, session, env))
         } else {
             Err(McpError::Upstream(output.payload.to_string()))
         }
@@ -354,9 +414,11 @@ impl McpServer {
             } else {
                 format!("$tantra/ref/{id}")
             };
-            // The store is shared across sessions and nothing in production exports refs
-            // yet: tantra-agent/docs/gaps/0027-no-session-scoped-data-ref-producer.md.
-            if self.data_store.resolve(&uri).is_none() {
+            if self
+                .data_store
+                .resolve_in_session(session, &uri, (self.clock)())
+                .is_none()
+            {
                 return Err(McpError::UnbackedClaim(format!(
                     "data_ref_id {id} does not resolve in this session"
                 )));
@@ -857,7 +919,7 @@ impl McpServer {
         }
     }
 
-    /// Call an MCP quantitative tool by name.
+    /// Call an MCP quantitative tool by name without a bound session.
     ///
     /// Every result is wrapped in the universal [`TantraResultEnvelope`]
     /// (`tantra/result/v1`) so all tools conform to the same result contract.
@@ -866,36 +928,81 @@ impl McpServer {
         name: &str,
         arguments: serde_json::Value,
     ) -> Result<serde_json::Value, McpError> {
-        let data = match name {
+        self.call_tool_inner(name, arguments, None).await
+    }
+
+    async fn call_tool_inner(
+        &self,
+        name: &str,
+        arguments: serde_json::Value,
+        session: Option<SessionId>,
+    ) -> Result<serde_json::Value, McpError> {
+        let env = match name {
             "tantra_library_search"
             | "tantra_library_describe"
             | "tantra_indicator_compute"
-            | "tantra_signal_study" => return self.call_library_tool(name, arguments).await,
+            | "tantra_signal_study" => self.call_library_tool(name, arguments).await?,
             "strategy_loop_eval"
             | "strategy_loop_sweep"
             | "strategy_hedge_recommend"
             | "chart_scene_annotate"
-            | "present_view" => return self.call_loop_tool(name, arguments).await,
+            | "present_view" => self.call_loop_tool(name, arguments).await?,
+            "screen_catalog"
+            | "metric_search"
+            | "screen_run"
+            | "universe_resolve"
+            | "classification_lookup"
+            | "qvm_score"
+            | "alert_preset_list"
+            | "alert_preset_subscribe"
+            | "alert_rule_create"
+            | "alert_rule_list"
+            | "alert_rule_update"
+            | "alert_rule_snooze"
+            | "alert_rule_delete"
+            | "alert_events_list"
+            | "alert_digest_prefs"
+            | "watchlist_create"
+            | "watchlist_list"
+            | "watchlist_add"
+            | "watchlist_remove" => self.call_screener_tool(name, arguments, session).await?,
+            "trade_plan" | "trade_plan_presets" | "chart_patterns" => {
+                self.call_trade_plan_tool(name, arguments).await?
+            }
             "explain_decision" => return self.explain_decision(arguments).await,
             "publish_research_dossier" => {
-                return self.publish_research_dossier(arguments, None).await;
+                return self.publish_research_dossier(arguments, session).await;
             }
-            "get_research_dossier" => return self.get_research_dossier(arguments, None).await,
+            "get_research_dossier" => {
+                return self.get_research_dossier(arguments, session).await;
+            }
             "run_backtest" | "get_backtest_run" | "optimize_strategy" | "get_sweep_job" => {
-                return self.call_run_job_tool(name, arguments).await;
+                self.call_run_job_tool(name, arguments).await?
             }
-            "get_indicator_catalog" => match self.library_catalog().await {
-                Some(c) => self.indicator_catalog.get_catalog_json_with(c),
-                None => self.indicator_catalog.get_catalog_json(),
-            },
+            "get_indicator_catalog" => {
+                let data = match self.library_catalog().await {
+                    Some(c) => self.indicator_catalog.get_catalog_json_with(c),
+                    None => self.indicator_catalog.get_catalog_json(),
+                };
+                return serde_json::to_value(TantraResultEnvelope::ok(
+                    "Indicator catalog".to_string(),
+                    data,
+                ))
+                .map_err(McpError::Json);
+            }
             "check_spec" => {
                 let sm = arguments.get("strategy_manifest").ok_or_else(|| {
                     McpError::InvalidArguments("missing strategy_manifest".to_string())
                 })?;
-                match self.library_catalog().await {
+                let data = match self.library_catalog().await {
                     Some(c) => self.spec_validator.validate_with(c, sm)?,
                     None => self.spec_validator.validate(sm)?,
-                }
+                };
+                return serde_json::to_value(TantraResultEnvelope::ok(
+                    "Strategy specification validation".to_string(),
+                    data,
+                ))
+                .map_err(McpError::Json);
             }
             "evaluate_metrics" => {
                 let tl = arguments
@@ -903,27 +1010,29 @@ impl McpServer {
                     .ok_or_else(|| McpError::InvalidArguments("missing trade_log".to_string()))?;
                 let re = arguments.get("risk_engine_state");
                 let cfg = arguments.get("config");
-                self.metrics_calculator.compute(tl, re, cfg)?
+                let data = self.metrics_calculator.compute(tl, re, cfg)?;
+                serde_json::to_value(TantraResultEnvelope::ok(
+                    "Performance metrics computed".to_string(),
+                    data,
+                ))
+                .map_err(McpError::Json)?
             }
             "tantra_forecast_series" => {
                 let envelope = self.forecast.forecast_series(&arguments)?;
-                // `forecast_series` already returns a full envelope; serialize directly.
-                return serde_json::to_value(envelope).map_err(McpError::Json);
+                serde_json::to_value(envelope).map_err(McpError::Json)?
             }
-            "tantra_monte_carlo" => return self.analytics.monte_carlo(&arguments),
-            "tantra_cointegration" => return self.analytics.cointegration(&arguments),
-            "tantra_walk_forward" => return self.analytics.walk_forward(&arguments),
-            "tantra_factor_attribution" => return self.analytics.factor_attribution(&arguments),
-            "tantra_portfolio_optimize" => return self.allocation.optimize(&arguments),
-            "tantra_multi_period_optimize" => {
-                return self.allocation.multi_period_optimize(&arguments);
-            }
-            "tantra_detect_regimes" => return self.regime.detect_regimes(&arguments),
-            "tantra_change_point" => return self.regime.change_point(&arguments),
-            "tantra_copula_tail_risk" => return self.regime.copula_tail_risk(&arguments),
-            "tantra_permutation_test" => return self.regime.permutation_test(&arguments),
-            "tantra_price_derivatives" => return self.derivatives.price_derivatives(&arguments),
-            "tantra_garch_volatility" => return self.volatility.garch_volatility(&arguments),
+            "tantra_monte_carlo" => self.analytics.monte_carlo(&arguments)?,
+            "tantra_cointegration" => self.analytics.cointegration(&arguments)?,
+            "tantra_walk_forward" => self.analytics.walk_forward(&arguments)?,
+            "tantra_factor_attribution" => self.analytics.factor_attribution(&arguments)?,
+            "tantra_portfolio_optimize" => self.allocation.optimize(&arguments)?,
+            "tantra_multi_period_optimize" => self.allocation.multi_period_optimize(&arguments)?,
+            "tantra_detect_regimes" => self.regime.detect_regimes(&arguments)?,
+            "tantra_change_point" => self.regime.change_point(&arguments)?,
+            "tantra_copula_tail_risk" => self.regime.copula_tail_risk(&arguments)?,
+            "tantra_permutation_test" => self.regime.permutation_test(&arguments)?,
+            "tantra_price_derivatives" => self.derivatives.price_derivatives(&arguments)?,
+            "tantra_garch_volatility" => self.volatility.garch_volatility(&arguments)?,
             "tantra_search_tools" => {
                 let envelope = self.search_tools(&arguments)?;
                 return serde_json::to_value(envelope).map_err(McpError::Json);
@@ -933,18 +1042,674 @@ impl McpServer {
                 return serde_json::to_value(envelope).map_err(McpError::Json);
             }
             "tantra_read_result" => {
-                let envelope = self.read_result(&arguments)?;
+                let envelope = self.read_result_in_session(&arguments, session)?;
                 return serde_json::to_value(envelope).map_err(McpError::Json);
             }
             _ => return Err(McpError::MethodNotFound(format!("unknown tool: {name}"))),
         };
+        Ok(self.maybe_export_tool_ref(name, session, env))
+    }
 
-        // Wrap raw data payloads in the universal result envelope.
-        let summary = match name {
-            "get_indicator_catalog" => "Indicator catalog".to_string(),
-            "check_spec" => "Strategy specification validation".to_string(),
-            "evaluate_metrics" => "Performance metrics computed".to_string(),
-            _ => name.to_string(),
+    fn maybe_export_tool_ref(
+        &self,
+        name: &str,
+        session: Option<SessionId>,
+        mut envelope: serde_json::Value,
+    ) -> serde_json::Value {
+        const DATA_REF_INLINE_BYTES: usize = 32 * 1024;
+        const SCREEN_PREVIEW_ROWS: usize = 25;
+
+        let should_export = !matches!(
+            name,
+            "present_view"
+                | "chart_scene_annotate"
+                | "tantra_search_tools"
+                | "tantra_describe_tool"
+                | "tantra_read_result"
+                | "publish_research_dossier"
+                | "get_research_dossier"
+                | "get_indicator_catalog"
+                | "check_spec"
+        );
+        if !should_export {
+            return envelope;
+        }
+        let Some(data) = envelope.get("data").cloned() else {
+            return envelope;
+        };
+        if data.is_null() {
+            return envelope;
+        }
+
+        let now = (self.clock)();
+        let ref_id = uuid::Uuid::new_v4().to_string();
+        let uri = self.data_store.export_in_session(
+            session,
+            ref_id,
+            data.clone(),
+            now,
+            Duration::seconds(DEFAULT_REF_TTL_SECS),
+        );
+
+        if let Some(obj) = envelope.as_object_mut() {
+            let refs = obj
+                .entry("refs")
+                .or_insert_with(|| Value::Object(serde_json::Map::new()));
+            if let Some(refs_map) = refs.as_object_mut() {
+                refs_map.insert("result".to_string(), json!(uri));
+            }
+
+            let serialized_len = serde_json::to_string(&data).map(|s| s.len()).unwrap_or(0);
+            if name == "screen_run" {
+                if let Some(rows) = data.get("rows").and_then(Value::as_array) {
+                    if rows.len() > SCREEN_PREVIEW_ROWS || serialized_len > DATA_REF_INLINE_BYTES {
+                        let preview = rows[..rows.len().min(SCREEN_PREVIEW_ROWS)].to_vec();
+                        obj.insert(
+                            "data".to_string(),
+                            json!({
+                                "ref_id": uri,
+                                "total_count": rows.len(),
+                                "preview": preview,
+                                "truncated": true
+                            }),
+                        );
+                    }
+                }
+            } else if serialized_len > DATA_REF_INLINE_BYTES {
+                if let Some(arr) = data.as_array() {
+                    let preview = arr[..arr.len().min(SCREEN_PREVIEW_ROWS)].to_vec();
+                    obj.insert(
+                        "data".to_string(),
+                        json!({
+                            "ref_id": uri,
+                            "total_count": arr.len(),
+                            "preview": preview,
+                            "truncated": true
+                        }),
+                    );
+                } else {
+                    obj.insert(
+                        "data".to_string(),
+                        json!({
+                            "ref_id": uri,
+                            "size_bytes": serialized_len,
+                            "truncated": true
+                        }),
+                    );
+                }
+            }
+        }
+        envelope
+    }
+
+    async fn call_screener_tool(
+        &self,
+        name: &str,
+        arguments: serde_json::Value,
+        session: Option<SessionId>,
+    ) -> Result<serde_json::Value, McpError> {
+        let bad = |e: serde_json::Error| McpError::InvalidArguments(e.to_string());
+        let require_caller = || {
+            session
+                .map(|s| s.0.to_string())
+                .ok_or_else(|| McpError::Unauthorized("caller session required".to_string()))
+        };
+        let parse_insts = |list: &[String]| -> Result<Vec<InstrumentId>, McpError> {
+            if list.is_empty() {
+                return Err(McpError::InvalidArguments(
+                    "instruments must not be empty".to_string(),
+                ));
+            }
+            list.iter()
+                .map(|s| {
+                    InstrumentId::parse_qualified(s).map_err(|e| {
+                        McpError::InvalidArguments(format!("invalid instrument `{s}`: {e}"))
+                    })
+                })
+                .collect()
+        };
+
+        let (summary, data) = match name {
+            "screen_catalog" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Args {
+                    category: Option<String>,
+                    query: Option<String>,
+                }
+                let Args { category, query } = serde_json::from_value(arguments).map_err(bad)?;
+                let port = self.screener.as_ref().ok_or_else(|| {
+                    McpError::Unavailable(
+                        "screen_catalog unavailable (see tantra-runtime/docs/plans/0007-group-screener-alerts.md)".into(),
+                    )
+                })?;
+                let presets = port
+                    .catalog(category.as_deref(), query.as_deref())
+                    .await
+                    .map_err(McpError::from)?;
+                ("Screen catalog".to_string(), json!({ "presets": presets }))
+            }
+            "metric_search" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Args {
+                    query: String,
+                    limit: Option<usize>,
+                }
+                let Args { query, limit } = serde_json::from_value(arguments).map_err(bad)?;
+                let port = self.screener.as_ref().ok_or_else(|| {
+                    McpError::Unavailable(
+                        "metric_search unavailable (see tantra-runtime/docs/plans/0007-group-screener-alerts.md)".into(),
+                    )
+                })?;
+                let metrics = port
+                    .metric_search(&query, limit.unwrap_or(20).clamp(1, 100))
+                    .await
+                    .map_err(McpError::from)?;
+                (
+                    format!("Screener metrics matching '{query}'"),
+                    json!({ "metrics": metrics }),
+                )
+            }
+            "screen_run" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Args {
+                    preset_id: Option<String>,
+                    group: Option<ScreenerFilterGroup>,
+                    universe: Option<String>,
+                    sort: Option<SortSpec>,
+                    limit: Option<u32>,
+                }
+                let Args {
+                    preset_id,
+                    group,
+                    universe,
+                    sort,
+                    limit,
+                } = serde_json::from_value(arguments).map_err(bad)?;
+                let port = self.screener.as_ref().ok_or_else(|| {
+                    McpError::Unavailable(
+                        "screen_run unavailable (see tantra-runtime/docs/plans/0007-group-screener-alerts.md)".into(),
+                    )
+                })?;
+                let filters = if let Some(g) = group {
+                    g
+                } else if let Some(pid) = preset_id {
+                    let presets = port
+                        .catalog(None, Some(&pid))
+                        .await
+                        .map_err(McpError::from)?;
+                    presets
+                        .into_iter()
+                        .find(|e| e.id == pid)
+                        .map(|e| e.group)
+                        .ok_or_else(|| {
+                            McpError::NotFound(format!("unknown screen preset: {pid}"))
+                        })?
+                } else {
+                    return Err(McpError::InvalidArguments(
+                        "provide either preset_id or group".to_string(),
+                    ));
+                };
+                let resolved_universe = match universe.as_deref() {
+                    Some(u) if !u.trim().is_empty() && !u.eq_ignore_ascii_case("ALL") => {
+                        let u_port = self.universe.as_ref().ok_or_else(|| {
+                            McpError::Unavailable(
+                                "universe_resolve unavailable (see tantra-runtime/docs/plans/0007-group-screener-alerts.md)".into(),
+                            )
+                        })?;
+                        let res = u_port
+                            .resolve_universe(u.trim(), None)
+                            .await
+                            .map_err(McpError::from)?;
+                        Some(res.instruments)
+                    }
+                    _ => None,
+                };
+                let resp = port
+                    .scan(ScreenerScanRequest {
+                        universe: resolved_universe,
+                        filters,
+                        sort,
+                        limit: Some(limit.unwrap_or(50).min(500)),
+                    })
+                    .await
+                    .map_err(McpError::from)?;
+                (
+                    "Screen scan completed".to_string(),
+                    serde_json::to_value(resp)?,
+                )
+            }
+            "universe_resolve" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Args {
+                    name: String,
+                    as_of: Option<DateTime<Utc>>,
+                }
+                let Args { name: uname, as_of } = serde_json::from_value(arguments).map_err(bad)?;
+                let port = self.universe.as_ref().ok_or_else(|| {
+                    McpError::Unavailable(
+                        "universe_resolve unavailable (see tantra-runtime/docs/plans/0007-group-screener-alerts.md)".into(),
+                    )
+                })?;
+                let res = port
+                    .resolve_universe(&uname, as_of)
+                    .await
+                    .map_err(McpError::from)?;
+                (format!("Universe {uname}"), serde_json::to_value(res)?)
+            }
+            "classification_lookup" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Args {
+                    instruments: Vec<String>,
+                }
+                let Args { instruments } = serde_json::from_value(arguments).map_err(bad)?;
+                let port = self.universe.as_ref().ok_or_else(|| {
+                    McpError::Unavailable(
+                        "classification_lookup unavailable (see tantra-runtime/docs/plans/0007-group-screener-alerts.md)".into(),
+                    )
+                })?;
+                let parsed = parse_insts(&instruments)?;
+                let rows = port
+                    .classification_lookup(&parsed)
+                    .await
+                    .map_err(McpError::from)?;
+                (
+                    "Instrument classifications".to_string(),
+                    json!({ "classifications": rows }),
+                )
+            }
+            "qvm_score" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Args {
+                    instruments: Vec<String>,
+                    as_of: Option<DateTime<Utc>>,
+                }
+                let Args { instruments, as_of } = serde_json::from_value(arguments).map_err(bad)?;
+                let port = self.universe.as_ref().ok_or_else(|| {
+                    McpError::Unavailable(
+                        "qvm_score unavailable (see tantra-runtime/docs/plans/0007-group-screener-alerts.md)".into(),
+                    )
+                })?;
+                let parsed = parse_insts(&instruments)?;
+                let scores = port
+                    .qvm_scores(&parsed, as_of)
+                    .await
+                    .map_err(McpError::from)?;
+                ("QVM scores".to_string(), json!({ "scores": scores }))
+            }
+            "alert_preset_list" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Args {
+                    category: Option<String>,
+                }
+                let Args { category } = serde_json::from_value(arguments).map_err(bad)?;
+                let port = self.alert_rules.as_ref().ok_or_else(|| {
+                    McpError::Unavailable(
+                        "alert_preset_list unavailable (see tantra-runtime/docs/plans/0007-group-screener-alerts.md)".into(),
+                    )
+                })?;
+                let presets = port
+                    .list_presets(category.as_deref())
+                    .await
+                    .map_err(McpError::from)?;
+                (
+                    "Alpha-Alert presets".to_string(),
+                    json!({ "presets": presets }),
+                )
+            }
+            "alert_preset_subscribe" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Args {
+                    preset_id: String,
+                    universes: Vec<String>,
+                    delivery_mode: String,
+                    #[serde(default)]
+                    channels: Vec<String>,
+                    workspace_id: Option<String>,
+                }
+                let args: Args = serde_json::from_value(arguments).map_err(bad)?;
+                let port = self.alert_rules.as_ref().ok_or_else(|| {
+                    McpError::Unavailable(
+                        "alert_preset_subscribe unavailable (see tantra-runtime/docs/plans/0007-group-screener-alerts.md)".into(),
+                    )
+                })?;
+                let caller = require_caller()?;
+                let rule = port
+                    .subscribe_preset(
+                        Some(&caller),
+                        &args.preset_id,
+                        &args.universes,
+                        &args.delivery_mode,
+                        &args.channels,
+                        args.workspace_id.as_deref(),
+                    )
+                    .await
+                    .map_err(McpError::from)?;
+                (
+                    "Subscribed to Alpha-Alert preset".to_string(),
+                    serde_json::to_value(rule)?,
+                )
+            }
+            "alert_rule_create" => {
+                let spec: AlertRuleSpec = serde_json::from_value(arguments).map_err(bad)?;
+                let port = self.alert_rules.as_ref().ok_or_else(|| {
+                    McpError::Unavailable(
+                        "alert_rule_create unavailable (see tantra-runtime/docs/plans/0007-group-screener-alerts.md)".into(),
+                    )
+                })?;
+                let caller = require_caller()?;
+                let rule = port
+                    .create_rule(Some(&caller), spec)
+                    .await
+                    .map_err(McpError::from)?;
+                (
+                    "Alpha-Alert rule created".to_string(),
+                    serde_json::to_value(rule)?,
+                )
+            }
+            "alert_rule_list" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Args {
+                    universe: Option<String>,
+                    workspace_id: Option<String>,
+                    enabled: Option<bool>,
+                }
+                let args: Args = serde_json::from_value(arguments).map_err(bad)?;
+                let port = self.alert_rules.as_ref().ok_or_else(|| {
+                    McpError::Unavailable(
+                        "alert_rule_list unavailable (see tantra-runtime/docs/plans/0007-group-screener-alerts.md)".into(),
+                    )
+                })?;
+                let caller = require_caller()?;
+                let rules = port
+                    .list_rules(
+                        Some(&caller),
+                        args.universe.as_deref(),
+                        args.workspace_id.as_deref(),
+                        args.enabled,
+                    )
+                    .await
+                    .map_err(McpError::from)?;
+                ("Alpha-Alert rules".to_string(), json!({ "rules": rules }))
+            }
+            "alert_rule_update" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Args {
+                    rule_id: String,
+                    name: Option<String>,
+                    universes: Option<Vec<String>>,
+                    frequency: Option<String>,
+                    enabled: Option<bool>,
+                }
+                let args: Args = serde_json::from_value(arguments).map_err(bad)?;
+                let port = self.alert_rules.as_ref().ok_or_else(|| {
+                    McpError::Unavailable(
+                        "alert_rule_update unavailable (see tantra-runtime/docs/plans/0007-group-screener-alerts.md)".into(),
+                    )
+                })?;
+                let caller = require_caller()?;
+                let rule = port
+                    .update_rule(
+                        Some(&caller),
+                        &args.rule_id,
+                        AlertRuleUpdate {
+                            name: args.name,
+                            universes: args.universes,
+                            frequency: args.frequency,
+                            enabled: args.enabled,
+                        },
+                    )
+                    .await
+                    .map_err(McpError::from)?;
+                (
+                    "Alpha-Alert rule updated".to_string(),
+                    serde_json::to_value(rule)?,
+                )
+            }
+            "alert_rule_snooze" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Args {
+                    rule_id: String,
+                    until: DateTime<Utc>,
+                }
+                let args: Args = serde_json::from_value(arguments).map_err(bad)?;
+                let port = self.alert_rules.as_ref().ok_or_else(|| {
+                    McpError::Unavailable(
+                        "alert_rule_snooze unavailable (see tantra-runtime/docs/plans/0007-group-screener-alerts.md)".into(),
+                    )
+                })?;
+                let caller = require_caller()?;
+                let rule = port
+                    .snooze_rule(Some(&caller), &args.rule_id, args.until)
+                    .await
+                    .map_err(McpError::from)?;
+                (
+                    "Alpha-Alert rule snoozed".to_string(),
+                    serde_json::to_value(rule)?,
+                )
+            }
+            "alert_rule_delete" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Args {
+                    rule_id: String,
+                }
+                let args: Args = serde_json::from_value(arguments).map_err(bad)?;
+                let port = self.alert_rules.as_ref().ok_or_else(|| {
+                    McpError::Unavailable(
+                        "alert_rule_delete unavailable (see tantra-runtime/docs/plans/0007-group-screener-alerts.md)".into(),
+                    )
+                })?;
+                let caller = require_caller()?;
+                port.delete_rule(Some(&caller), &args.rule_id)
+                    .await
+                    .map_err(McpError::from)?;
+                (
+                    "Alpha-Alert rule deleted".to_string(),
+                    json!({ "deleted": args.rule_id }),
+                )
+            }
+            "alert_events_list" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Args {
+                    rule_id: Option<String>,
+                    workspace_id: Option<String>,
+                    since: Option<DateTime<Utc>>,
+                    limit: Option<usize>,
+                }
+                let args: Args = serde_json::from_value(arguments).map_err(bad)?;
+                let port = self.alert_rules.as_ref().ok_or_else(|| {
+                    McpError::Unavailable(
+                        "alert_events_list unavailable (see tantra-runtime/docs/plans/0007-group-screener-alerts.md)".into(),
+                    )
+                })?;
+                let caller = require_caller()?;
+                let events = port
+                    .list_events(
+                        Some(&caller),
+                        args.rule_id.as_deref(),
+                        args.workspace_id.as_deref(),
+                        args.since,
+                        args.limit,
+                    )
+                    .await
+                    .map_err(McpError::from)?;
+                (
+                    "Alpha-Alert events".to_string(),
+                    json!({ "events": events }),
+                )
+            }
+            "alert_digest_prefs" => {
+                let prefs: AlertDigestPrefs = serde_json::from_value(arguments).map_err(bad)?;
+                let port = self.alert_rules.as_ref().ok_or_else(|| {
+                    McpError::Unavailable(
+                        "alert_digest_prefs unavailable (see tantra-runtime/docs/plans/0007-group-screener-alerts.md)".into(),
+                    )
+                })?;
+                let caller = require_caller()?;
+                let saved = port
+                    .update_digest_prefs(Some(&caller), prefs)
+                    .await
+                    .map_err(McpError::from)?;
+                (
+                    "Alpha-Alert digest preferences updated".to_string(),
+                    serde_json::to_value(saved)?,
+                )
+            }
+            "watchlist_create" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Args {
+                    name: String,
+                    instruments: Vec<String>,
+                }
+                let args: Args = serde_json::from_value(arguments).map_err(bad)?;
+                let port = self.watchlists.as_ref().ok_or_else(|| {
+                    McpError::Unavailable(
+                        "watchlist_create unavailable (see tantra-runtime/docs/plans/0007-group-screener-alerts.md)".into(),
+                    )
+                })?;
+                let caller = require_caller()?;
+                let parsed = parse_insts(&args.instruments)?;
+                let wl = port
+                    .create_watchlist(Some(&caller), &args.name, &parsed)
+                    .await
+                    .map_err(McpError::from)?;
+                ("Watchlist created".to_string(), serde_json::to_value(wl)?)
+            }
+            "watchlist_list" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Args {}
+                let _: Args = serde_json::from_value(arguments).map_err(bad)?;
+                let port = self.watchlists.as_ref().ok_or_else(|| {
+                    McpError::Unavailable(
+                        "watchlist_list unavailable (see tantra-runtime/docs/plans/0007-group-screener-alerts.md)".into(),
+                    )
+                })?;
+                let caller = require_caller()?;
+                let watchlists = port
+                    .list_watchlists(Some(&caller))
+                    .await
+                    .map_err(McpError::from)?;
+                (
+                    "Watchlists".to_string(),
+                    json!({ "watchlists": watchlists }),
+                )
+            }
+            "watchlist_add" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Args {
+                    watchlist_id: String,
+                    instruments: Vec<String>,
+                }
+                let args: Args = serde_json::from_value(arguments).map_err(bad)?;
+                let port = self.watchlists.as_ref().ok_or_else(|| {
+                    McpError::Unavailable(
+                        "watchlist_add unavailable (see tantra-runtime/docs/plans/0007-group-screener-alerts.md)".into(),
+                    )
+                })?;
+                let caller = require_caller()?;
+                let parsed = parse_insts(&args.instruments)?;
+                let wl = port
+                    .add_instruments(Some(&caller), &args.watchlist_id, &parsed)
+                    .await
+                    .map_err(McpError::from)?;
+                ("Watchlist updated".to_string(), serde_json::to_value(wl)?)
+            }
+            "watchlist_remove" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Args {
+                    watchlist_id: String,
+                    instruments: Vec<String>,
+                }
+                let args: Args = serde_json::from_value(arguments).map_err(bad)?;
+                let port = self.watchlists.as_ref().ok_or_else(|| {
+                    McpError::Unavailable(
+                        "watchlist_remove unavailable (see tantra-runtime/docs/plans/0007-group-screener-alerts.md)".into(),
+                    )
+                })?;
+                let caller = require_caller()?;
+                let parsed = parse_insts(&args.instruments)?;
+                let wl = port
+                    .remove_instruments(Some(&caller), &args.watchlist_id, &parsed)
+                    .await
+                    .map_err(McpError::from)?;
+                ("Watchlist updated".to_string(), serde_json::to_value(wl)?)
+            }
+            _ => return Err(McpError::MethodNotFound(format!("unknown tool: {name}"))),
+        };
+        let envelope = TantraResultEnvelope::ok(summary, data);
+        serde_json::to_value(envelope).map_err(McpError::Json)
+    }
+
+    async fn call_trade_plan_tool(
+        &self,
+        name: &str,
+        arguments: serde_json::Value,
+    ) -> Result<serde_json::Value, McpError> {
+        let bad = |e: serde_json::Error| McpError::InvalidArguments(e.to_string());
+        let (summary, data) = match name {
+            "trade_plan" => {
+                let req: TradePlanRequest = serde_json::from_value(arguments).map_err(bad)?;
+                let port = self.trade_plan.as_ref().ok_or_else(|| {
+                    McpError::Unavailable(
+                        "trade_plan unavailable (see tantra-runtime/docs/plans/0006-trade-manager-backtest-and-synthetic-brackets.md)".into(),
+                    )
+                })?;
+                let plan = port.plan(req).await.map_err(McpError::from)?;
+                ("Trade plan built".to_string(), serde_json::to_value(plan)?)
+            }
+            "trade_plan_presets" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Args {}
+                let _: Args = serde_json::from_value(arguments).map_err(bad)?;
+                let port = self.trade_plan.as_ref().ok_or_else(|| {
+                    McpError::Unavailable(
+                        "trade_plan_presets unavailable (see tantra-runtime/docs/plans/0006-trade-manager-backtest-and-synthetic-brackets.md)".into(),
+                    )
+                })?;
+                let presets = port.presets().await.map_err(McpError::from)?;
+                (
+                    "Trade plan presets".to_string(),
+                    json!({ "presets": presets }),
+                )
+            }
+            "chart_patterns" => {
+                let req: PatternScanRequest = serde_json::from_value(arguments).map_err(bad)?;
+                let port = self.patterns.as_ref().ok_or_else(|| {
+                    McpError::Unavailable(
+                        "chart_patterns unavailable (see tantra-runtime/docs/plans/0006-trade-manager-backtest-and-synthetic-brackets.md)".into(),
+                    )
+                })?;
+                let mut patterns = port.scan(req).await.map_err(McpError::from)?;
+                // Keep pivot lists bounded per Plan 0014 P3.
+                const MAX_PIVOTS_PER_PATTERN: usize = 32;
+                for pat in &mut patterns {
+                    if pat.pivots.len() > MAX_PIVOTS_PER_PATTERN {
+                        pat.pivots.truncate(MAX_PIVOTS_PER_PATTERN);
+                    }
+                }
+                (
+                    format!("Scanned {} chart pattern(s)", patterns.len()),
+                    json!({ "patterns": patterns }),
+                )
+            }
+            _ => return Err(McpError::MethodNotFound(format!("unknown tool: {name}"))),
         };
         let envelope = TantraResultEnvelope::ok(summary, data);
         serde_json::to_value(envelope).map_err(McpError::Json)
@@ -1080,11 +1845,20 @@ impl McpServer {
         serde_json::to_value(envelope).map_err(McpError::Json)
     }
 
-    /// Read a previously exported data reference by its `$tantra/ref/<uuid>`
-    /// URI, with optional offset/limit pagination for array payloads.
+    /// Read a previously exported unscoped data reference by its `$tantra/ref/<uuid>` URI.
     pub fn read_result(
         &self,
         arguments: &serde_json::Value,
+    ) -> Result<serde_json::Value, McpError> {
+        self.read_result_in_session(arguments, None)
+    }
+
+    /// Read a previously exported session-scoped data reference by its `$tantra/ref/<uuid>`
+    /// URI, with optional offset/limit pagination for array payloads.
+    pub fn read_result_in_session(
+        &self,
+        arguments: &serde_json::Value,
+        session: Option<SessionId>,
     ) -> Result<serde_json::Value, McpError> {
         let ref_id = arguments
             .get("ref_id")
@@ -1101,7 +1875,7 @@ impl McpServer {
 
         let data = self
             .data_store
-            .resolve(ref_id)
+            .resolve_in_session(session, ref_id, (self.clock)())
             .ok_or_else(|| McpError::MethodNotFound(format!("unknown reference: {ref_id}")))?;
 
         let paginated = if let Some(limit) = limit {

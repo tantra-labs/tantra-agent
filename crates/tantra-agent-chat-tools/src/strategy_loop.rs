@@ -1,6 +1,6 @@
 //! Strategy loop chat tools: `strategy_loop_eval`, `strategy_loop_sweep`,
 //! `strategy_hedge_recommend` (proxies over [`StrategyLoopPort`]) and the pure
-//! `chart_scene_annotate`. All are `ToolRisk::ReadOnly`; runtime output is untrusted data.
+//! `chart_scene_annotate`. Eval/sweep are `ToolRisk::Execute`; runtime output is untrusted data.
 
 use std::sync::Arc;
 
@@ -181,7 +181,7 @@ impl ChatTool for StrategyLoopEvalTool {
         &self.spec
     }
     fn traits(&self) -> ToolTraits {
-        ToolTraits::new(ToolRisk::ReadOnly)
+        ToolTraits::new(ToolRisk::Execute).untrusted_output()
     }
     fn plan(&self, input: &Value, _ctx: &PlanContext<'_>) -> Result<ToolPlan, ToolError> {
         Ok(ToolPlan::new(format!(
@@ -231,7 +231,7 @@ impl ChatTool for StrategyLoopSweepTool {
         &self.spec
     }
     fn traits(&self) -> ToolTraits {
-        ToolTraits::new(ToolRisk::ReadOnly)
+        ToolTraits::new(ToolRisk::Execute).untrusted_output()
     }
     fn plan(&self, input: &Value, _ctx: &PlanContext<'_>) -> Result<ToolPlan, ToolError> {
         let base = input.get("base").unwrap_or(&Value::Null);
@@ -280,7 +280,7 @@ impl ChatTool for StrategyHedgeRecommendTool {
         &self.spec
     }
     fn traits(&self) -> ToolTraits {
-        ToolTraits::new(ToolRisk::ReadOnly)
+        ToolTraits::new(ToolRisk::ReadOnly).untrusted_output()
     }
     fn plan(&self, input: &Value, _ctx: &PlanContext<'_>) -> Result<ToolPlan, ToolError> {
         Ok(ToolPlan::new(format!(

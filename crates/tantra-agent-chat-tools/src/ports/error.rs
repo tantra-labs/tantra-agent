@@ -1,7 +1,7 @@
 //! Error types for domain read ports.
 
 use serde::{Deserialize, Serialize};
-use tantra_agent_core::ToolError;
+use tantra_agent_core::{ResearchPortError, ToolError};
 use thiserror::Error;
 
 /// Classification of domain port failures.
@@ -77,6 +77,21 @@ impl PortError {
             },
             PortErrorKind::Timeout => ToolError::Timeout(tool_name.to_string()),
             _ => ToolError::Execution(tool_name.to_string(), self.to_string()),
+        }
+    }
+}
+
+impl From<ResearchPortError> for PortError {
+    fn from(err: ResearchPortError) -> Self {
+        match err {
+            ResearchPortError::Unavailable {
+                capability,
+                gap_ref,
+            } => Self::unavailable(format!("{capability} unavailable (see {gap_ref})")),
+            ResearchPortError::InvalidArgument(msg) => Self::invalid_argument(msg),
+            ResearchPortError::NotFound(msg) => Self::not_found(msg),
+            ResearchPortError::Internal(msg) => Self::internal(msg),
+            other => Self::internal(other.to_string()),
         }
     }
 }

@@ -1,4 +1,4 @@
-//! Trader loop decision-audit tests (gap 0011).
+//! Trader loop decision-audit tests (gap 0011, gap 0021).
 
 use std::sync::Arc;
 
@@ -11,7 +11,7 @@ use tantra_agent_replay::{
     InMemoryDecisionAuditStore, LlmAuditRecord, ReplayError, RiskOutcome,
 };
 use tantra_agent_trader_loop::{SamplingFingerprint, TraderConfig, TraderError, TraderLoop};
-use tantra_core::{Decision, OrderSide, Price, Quantity};
+use tantra_core::{Decision, OrderSide, Price, PriceBand, Quantity};
 use tantra_risk::{OtrConfig, RiskEngine, RiskLimits, RiskRefusal};
 
 struct MockLlm {
@@ -148,6 +148,44 @@ async fn validation_failure_is_not_recorded_as_a_risk_refusal() {
         .await
         .expect("find")
         .expect("some");
+    assert!(matches!(
+        entry.risk.expect("risk").outcome,
+        RiskOutcome::ValidationFailed { .. }
+    ));
+}
+
+#[tokio::test]
+async fn run_with_context_records_market_context_and_enforces_price_band() {
+    let store = Arc::new(InMemoryDecisionAuditStore::new());
+    let t = trader("ALGO_01", store.clone());
+    let mut e = engine();
+    let band = PriceBand::try_new(
+        Price::try_new(dec!(3000)).unwrap(),
+        Price::try_new(dec!(3400)).unwrap(),
+        Price::try_new(dec!(3200)).unwrap(),
+    )
+    .unwrap();
+    let ctx_json = r#"{"symbol":"TCS","ltp":"3200"}"#;
+
+    // Order price 3500 exceeds upper circuit 3400 -> ValidationFailed with recorded context.
+    let err = t
+        .run_with_context(
+            &mut e,
+            now(),
+            ctx_json,
+            Some(Price::try_new(dec!(3200)).unwrap()),
+            Some(&band),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, TraderError::Decision(_)), "{err:?}");
+
+    let entry = store
+        .find_decision(DecisionAuditKey::Sequence(0))
+        .await
+        .expect("find")
+        .expect("some");
+    assert_eq!(entry.chained.record.market_context_json, ctx_json);
     assert!(matches!(
         entry.risk.expect("risk").outcome,
         RiskOutcome::ValidationFailed { .. }
