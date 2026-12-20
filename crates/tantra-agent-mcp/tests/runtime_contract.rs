@@ -6,7 +6,7 @@ use tantra_agent_mcp::RUNTIME_ROUTES;
 
 const ARTIFACT: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../../tantra-runtime/crates/tantra-runtime-api-rest/schema/openapi.v2.json"
+    "/../../../tantra-runtime/crates/tantra-runtime-server/schema/openapi.v2.json"
 );
 
 fn load() -> Option<Value> {

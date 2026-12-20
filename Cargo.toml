@@ -56,7 +56,7 @@ tantra-exec-angelone = { path = "../tantra-exec/crates/tantra-exec-angelone" }
 tantra-runtime-engine = { path = "../tantra-runtime/crates/tantra-runtime-engine" }
 tantra-runtime-persistence = { path = "../tantra-runtime/crates/tantra-runtime-persistence" }
 tantra-runtime-api = { path = "../tantra-runtime/crates/tantra-runtime-api" }
-tantra-runtime-api-rest = { path = "../tantra-runtime/crates/tantra-runtime-api-rest" }
+tantra-runtime-server = { path = "../tantra-runtime/crates/tantra-runtime-server" }
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
 json5 = "0.4"
