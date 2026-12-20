@@ -53,12 +53,8 @@ tantra-exec-audit = { path = "../tantra-exec/crates/tantra-exec-audit" }
 tantra-exec-zerodha = { path = "../tantra-exec/crates/tantra-exec-zerodha" }
 tantra-exec-upstox = { path = "../tantra-exec/crates/tantra-exec-upstox" }
 tantra-exec-angelone = { path = "../tantra-exec/crates/tantra-exec-angelone" }
-tantra-runtime-strategy = { path = "../tantra-runtime/crates/tantra-runtime-strategy" }
-tantra-runtime-backtest = { path = "../tantra-runtime/crates/tantra-runtime-backtest" }
-tantra-runtime-testing = { path = "../tantra-runtime/crates/tantra-runtime-testing" }
+tantra-runtime-engine = { path = "../tantra-runtime/crates/tantra-runtime-engine" }
 tantra-runtime-persistence = { path = "../tantra-runtime/crates/tantra-runtime-persistence" }
-tantra-runtime-actors = { path = "../tantra-runtime/crates/tantra-runtime-actors" }
-tantra-runtime-jobs = { path = "../tantra-runtime/crates/tantra-runtime-jobs" }
 tantra-runtime-api = { path = "../tantra-runtime/crates/tantra-runtime-api" }
 tantra-runtime-api-rest = { path = "../tantra-runtime/crates/tantra-runtime-api-rest" }
 tokio = { version = "1", features = ["full"] }
