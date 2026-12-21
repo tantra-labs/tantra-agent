@@ -1,7 +1,7 @@
 # 0021 — tantra-agent design review (2026-11): untrusted-AI boundary, honest tools, context budgets & MCP/ACP hardening
 
 **Status**: Partial — Phases A & B, C1–C2, C4, and R1–R3 Implemented in `tantra-agent` (`2773d26`, `b133cbe`, `944cc19`, `477b333`); Remaining Runtime Composition Items Tracked Below
-**Scope**: `tantra-agent` · **Umbrella**: root `docs/plans/0021-workspace-design-review-2026-11.md`
+**Scope**: `tantra-agent` · **Umbrella**: root plan 0027 (which replaced 0021)
 
 ## Shipped in `tantra-agent` (2026-11-28 .. 2026-12-08)
 

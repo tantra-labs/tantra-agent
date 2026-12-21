@@ -12,7 +12,7 @@ Per workspace rule `.agents/rules/gap-tracking.md`:
 | [0019](0019-fail-closed-approval-gate-and-clock.md) | Retire legacy unclocked `JobSpec::new` callers in runtime/UI (stores & memory clock-injected in `2773d26`) | `tantra-agent-core`, `tantra-runtime`, `tantra-ui` (low) |
 | [0021](0021-trader-loop-audit-composition-root.md) | Wire `TraderLoop` actor with `DecisionAuditWriter` in `tantra-runtime` (`run_with_context` landed in `477b333`) | `tantra-runtime` (medium) |
 | [0025](0025-agent-spec-delegation-and-coordination-mode.md) | Wire `tantra.jsonc` specialist registry and `CoordinationMode` in `tantra-runtime` (`DelegateTool`, allowlist, budget & contract landed in `2773d26`, `b133cbe`) | `tantra-runtime` (low) |
-| [0029](0029-calendar-reader-adapter-and-dossier-display-fields.md) | `CalendarReader` not an adapter over core `TradingCalendar`; dossier producers omit core 0013 display fields | `tantra-agent-chat-tools`, dossier producers (medium; plan 0026) |
+| [0029](0029-calendar-reader-adapter-and-dossier-display-fields.md) | Dossier producers leave the display fields empty | dossier producers |
 
 ## Closed Gaps
 

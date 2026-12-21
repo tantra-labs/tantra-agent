@@ -3,6 +3,7 @@
 **Status**: open (narrowed 2026-12-08)
 **Filed**: 2026-11-23 — workspace design review (root plan 0021) · **Kind**: design-flaw · **Severity**: low
 **Plan**: [0021](../plans/0021-design-review-2026-11.md)
+**Checked against the code 2026-12-21**: Callers of `JobSpec::new` left outside tests: `tantra-ui/crates/tantra-app/src/jobs_runtime.rs` and `tantra-runtime` `actors/day_end.rs`.
 
 ## Shipped Slices
 
