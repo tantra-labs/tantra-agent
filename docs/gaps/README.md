@@ -13,7 +13,6 @@ Per workspace rule `.agents/rules/gap-tracking.md`:
 | [0021](0021-trader-loop-audit-composition-root.md) | Wire `TraderLoop` actor with `DecisionAuditWriter` in `tantra-runtime` (`run_with_context` landed in `477b333`) | `tantra-runtime` (medium) |
 | [0025](0025-agent-spec-delegation-and-coordination-mode.md) | Wire `tantra.jsonc` specialist registry and `CoordinationMode` in `tantra-runtime` (`DelegateTool`, allowlist, budget & contract landed in `2773d26`, `b133cbe`) | `tantra-runtime` (low) |
 | [0029](0029-calendar-reader-adapter-and-dossier-display-fields.md) | `CalendarReader` not an adapter over core `TradingCalendar`; dossier producers omit core 0013 display fields | `tantra-agent-chat-tools`, dossier producers (medium; plan 0026) |
-| [0030](0030-agent-mcp-axum-server-not-feature-gated.md) | `tantra-agent-mcp` pulls `axum` unconditionally; client-only consumers cannot drop it | `tantra-agent-mcp` (medium; plan 0026 Ph 5.3) |
 
 ## Closed Gaps
 

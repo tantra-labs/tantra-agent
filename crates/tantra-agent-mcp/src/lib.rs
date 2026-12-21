@@ -15,6 +15,7 @@ pub mod library_http;
 pub mod runtime_proxy;
 pub mod server;
 pub mod tools;
+#[cfg(feature = "server")]
 pub mod transport;
 
 pub use chat_bridge::{QuantChatTool, chat_tool_category, register_quant_chat_tools};
@@ -34,6 +35,7 @@ pub use tools::{
     PortfolioOptimizationResult, RegimeToolService, SpecValidatorService, VolatilityToolService,
     explain_audit_entry, list_tool_definitions,
 };
+#[cfg(feature = "server")]
 pub use transport::{
     AppState, BearerTokenAuth, MAX_HTTP_BODY_BYTES, McpAuth, McpAuthError, McpCaller,
     SSE_CHANNEL_CAPACITY, SseSessionManager, bind_sse_server, create_router,

@@ -4,6 +4,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = []
+# HTTP/SSE MCP server transport (pulls axum).
+server = ["dep:axum"]
+
 [dependencies]
 tokio.workspace = true
 futures.workspace = true
@@ -14,7 +19,7 @@ sha2 = "0.10"
 chrono.workspace = true
 rust_decimal.workspace = true
 rust_decimal_macros.workspace = true
-axum.workspace = true
+axum = { workspace = true, optional = true }
 tracing.workspace = true
 tantra-core.workspace = true
 tantra-research.workspace = true
@@ -38,3 +43,16 @@ serde_json.workspace = true
 uuid.workspace = true
 axum.workspace = true
 tantra-agent-acp = { path = "../tantra-agent-acp" }
+
+[[test]]
+name = "hardening_and_screener_tests"
+required-features = ["server"]
+
+[[test]]
+name = "unit_tests"
+required-features = ["server"]
+
+[[bin]]
+name = "mcp_stdio_server"
+path = "src/bin/mcp_stdio_server.rs"
+required-features = ["server"]
