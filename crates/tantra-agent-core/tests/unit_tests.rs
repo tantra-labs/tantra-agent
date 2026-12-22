@@ -254,7 +254,11 @@ fn test_risk_engine_pre_trade_integration() {
     };
 
     let mut risk_engine = RiskEngine::new(limits, OtrConfig::default());
-    risk_engine.register_algo("ALGO_01");
+    risk_engine.register_algo_by(
+        &tantra_risk::OperatorId::service("test"),
+        "ALGO_01",
+        chrono::Utc::now(),
+    );
     let now = Utc::now();
 
     let valid_decision = Decision::PlaceOrder {

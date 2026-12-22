@@ -87,7 +87,11 @@ fn trader(algo: &'static str, writer: Arc<dyn DecisionAuditWriter>) -> TraderLoo
 
 fn engine() -> RiskEngine {
     let mut e = RiskEngine::new(RiskLimits::default(), OtrConfig::default());
-    e.register_algo("ALGO_01");
+    e.register_algo_by(
+        &tantra_risk::OperatorId::service("test"),
+        "ALGO_01",
+        chrono::Utc::now(),
+    );
     e
 }
 

@@ -48,7 +48,11 @@ fn test_trader_loop_evaluates_decision_against_risk_engine() {
     };
 
     let mut risk_engine = RiskEngine::new(limits, OtrConfig::default());
-    risk_engine.register_algo("ALGO_01");
+    risk_engine.register_algo_by(
+        &tantra_risk::OperatorId::service("test"),
+        "ALGO_01",
+        chrono::Utc::now(),
+    );
 
     let valid_decision = Decision::PlaceOrder {
         symbol: "TCS".to_string(),
@@ -99,7 +103,11 @@ async fn test_trader_loop_run_wires_prompt_generate_validate_risk() {
     assert!(prompt.contains("TCS"));
 
     let mut risk_engine = RiskEngine::new(RiskLimits::default(), OtrConfig::default());
-    risk_engine.register_algo("ALGO_01");
+    risk_engine.register_algo_by(
+        &tantra_risk::OperatorId::service("test"),
+        "ALGO_01",
+        chrono::Utc::now(),
+    );
 
     let decision = trader.run(&mut risk_engine, Utc::now()).await.expect("run");
     assert_eq!(
