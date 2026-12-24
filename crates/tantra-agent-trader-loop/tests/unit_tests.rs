@@ -50,7 +50,7 @@ fn test_trader_loop_evaluates_decision_against_risk_engine() {
     let mut risk_engine = RiskEngine::new(limits, OtrConfig::default());
     risk_engine.register_algo_by(
         &tantra_risk::OperatorId::service("test"),
-        "ALGO_01",
+        &tantra_core::AlgoId::new("ALGO_01"),
         chrono::Utc::now(),
     );
 
@@ -105,7 +105,7 @@ async fn test_trader_loop_run_wires_prompt_generate_validate_risk() {
     let mut risk_engine = RiskEngine::new(RiskLimits::default(), OtrConfig::default());
     risk_engine.register_algo_by(
         &tantra_risk::OperatorId::service("test"),
-        "ALGO_01",
+        &tantra_core::AlgoId::new("ALGO_01"),
         chrono::Utc::now(),
     );
 
