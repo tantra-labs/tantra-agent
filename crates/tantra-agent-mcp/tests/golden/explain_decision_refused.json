@@ -3,14 +3,17 @@
   "decision": {
     "action": "place_order",
     "algo_id": "ALGO_X",
+    "instrument": {
+      "exchange": "NSE",
+      "symbol": "TCS"
+    },
     "price_limit": "3500",
     "qty": "20",
-    "side": "BUY",
-    "symbol": "TCS"
+    "side": "BUY"
   },
   "engine": "",
   "engine_version": "",
-  "explanation": "Decision #0 by mock-model at 2026-11-28T09:15:00+00:00: Buy 20 TCS limit 3500 under algo ALGO_X. Pre-trade risk gate: REFUSED at 2026-11-28T09:15:00+00:00: Algo ID 'ALGO_X' not registered: not registered with broker. Audit chain link verified; prompt hash verified.",
+  "explanation": "Decision #0 by mock-model at 2026-11-28T09:15:00+00:00: Buy 20 NSE:TCS limit 3500 under algo ALGO_X. Pre-trade risk gate: REFUSED at 2026-11-28T09:15:00+00:00: Algo ID 'ALGO_X' not registered: not registered with broker. Audit chain link verified; prompt hash verified.",
   "market_context": {
     "ltp": "3498.50"
   },
@@ -21,7 +24,7 @@
   "provider": "",
   "raw_prompt": "PROMPT",
   "raw_response": "RESPONSE",
-  "record_hash": "e2cb0da6ad2a1fd36496d0023e2c7a40d54e470706c32d8e55daee6ac618f8ba",
+  "record_hash": "842d9301dbfb9868d82a49832c88ca4f18b127ed2e360ebd751d4551d80534ab",
   "risk_check": {
     "evaluated_at": "2026-11-28T09:15:00+00:00",
     "reason": "Algo ID 'ALGO_X' not registered: not registered with broker",

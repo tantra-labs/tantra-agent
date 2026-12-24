@@ -1788,7 +1788,7 @@ pub fn explain_audit_entry(entry: &DecisionAuditEntry) -> serde_json::Value {
     let decision_json = serde_json::to_value(&rec.parsed_decision).unwrap_or(json!(null));
     let summary = match &rec.parsed_decision {
         Decision::PlaceOrder {
-            symbol,
+            instrument,
             side,
             qty,
             price_limit,
@@ -1800,7 +1800,7 @@ pub fn explain_audit_entry(entry: &DecisionAuditEntry) -> serde_json::Value {
                 None => "at market".to_string(),
             };
             format!(
-                "{side:?} {} {symbol} {px} under algo {algo_id}",
+                "{side:?} {} {instrument} {px} under algo {algo_id}",
                 qty.value()
             )
         }

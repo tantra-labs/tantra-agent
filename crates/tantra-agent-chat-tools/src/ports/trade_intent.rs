@@ -10,7 +10,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tantra_core::decision::Decision;
 use tantra_core::order::OrderSide;
-use tantra_core::{InstrumentId, Money, Price, Quantity};
+use tantra_core::{AlgoId, InstrumentId, Money, Price, Quantity};
 
 use crate::ports::error::PortError;
 
@@ -161,11 +161,12 @@ impl TradeIntent {
     /// Formulate the closed `Decision` using the operator-registered `algo_id`.
     pub fn to_decision(&self, algo_id: &str) -> Result<Decision, TradeIntentError> {
         let decision = Decision::PlaceOrder {
-            symbol: self.instrument.symbol().to_string(),
+            instrument: self.instrument.clone(),
             side: self.side,
             qty: self.quantity,
             price_limit: self.limit_price,
-            algo_id: algo_id.to_string(),
+            algo_id: AlgoId::parse(algo_id)
+                .map_err(|e| TradeIntentError::InvalidDecision(e.to_string()))?,
             rationale: self.rationale.clone(),
         };
         decision

@@ -9,7 +9,9 @@ use tantra_agent_core::{
     PromptTemplate, StrategySpec, compute_prompt_hash, hash_prompt_hex, is_valid_sebi_algo_id,
     validate_spec_indicators,
 };
-use tantra_core::{Decision, OrderSide, Price, PriceBand, Quantity};
+use tantra_core::{
+    AlgoId, Decision, Exchange, InstrumentId, OrderSide, Price, PriceBand, Quantity,
+};
 use tantra_risk::{OtrConfig, RiskEngine, RiskLimits};
 
 #[test]
@@ -31,18 +33,18 @@ fn test_closed_decision_parser_success_and_markdown() {
         .expect("Should parse valid JSON");
     match &dec {
         Decision::PlaceOrder {
-            symbol,
+            instrument,
             side,
             qty,
             price_limit,
             algo_id,
             ..
         } => {
-            assert_eq!(symbol, "RELIANCE");
+            assert_eq!(instrument.to_string(), "NSE:RELIANCE");
             assert_eq!(*side, OrderSide::Buy);
             assert_eq!(qty.value(), dec!(50));
             assert_eq!(price_limit.unwrap().value(), dec!(2450.50));
-            assert_eq!(algo_id, "SEBI_ALGO_007");
+            assert_eq!(algo_id.as_str(), "SEBI_ALGO_007");
         }
         _ => panic!("Expected PlaceOrder decision"),
     }
@@ -63,7 +65,7 @@ fn test_closed_decision_parser_normalizes_case() {
     let parser = DecisionParser::new();
     let json_text = r#"{
         "action": "place_order",
-        "symbol": "TCS",
+        "instrument": "NSE:TCS",
         "side": "buy",
         "qty": "20",
         "algo_id": "SEBI_01"
@@ -72,9 +74,11 @@ fn test_closed_decision_parser_normalizes_case() {
         .parse_str(json_text)
         .expect("Should parse lowercase side");
     match dec {
-        Decision::PlaceOrder { side, symbol, .. } => {
+        Decision::PlaceOrder {
+            side, instrument, ..
+        } => {
             assert_eq!(side, OrderSide::Buy);
-            assert_eq!(symbol, "TCS");
+            assert_eq!(instrument.to_string(), "NSE:TCS");
         }
         _ => panic!("Expected PlaceOrder"),
     }
@@ -87,7 +91,7 @@ fn test_closed_decision_rejects_unknown_fields() {
     // LLM hallucinating extra fields
     let hallucinated_json = r#"{
         "action": "place_order",
-        "symbol": "RELIANCE",
+        "instrument": "NSE:RELIANCE",
         "side": "BUY",
         "qty": "10",
         "algo_id": "ALGO_01",
@@ -121,11 +125,11 @@ fn test_sebi_algo_id_validation() {
     assert!(!is_valid_sebi_algo_id("")); // empty
 
     let invalid_algo_decision = Decision::PlaceOrder {
-        symbol: "RELIANCE".into(),
+        instrument: InstrumentId::try_new(Exchange::Nse, "RELIANCE").unwrap(),
         side: OrderSide::Buy,
         qty: Quantity::try_new(dec!(10)).unwrap(),
         price_limit: None,
-        algo_id: "algo_lowercase".into(),
+        algo_id: AlgoId::parse("algo_lowercase").unwrap(),
         rationale: None,
     };
 
@@ -149,11 +153,11 @@ fn test_price_band_grounding_validation() {
 
     // Limit order within price band passes
     let in_band = Decision::PlaceOrder {
-        symbol: "RELIANCE".into(),
+        instrument: InstrumentId::try_new(Exchange::Nse, "RELIANCE").unwrap(),
         side: OrderSide::Buy,
         qty: Quantity::try_new(dec!(10)).unwrap(),
         price_limit: Some(Price::try_new(dec!(2450.00)).unwrap()),
-        algo_id: "ALGO_01".into(),
+        algo_id: AlgoId::parse("ALGO_01").unwrap(),
         rationale: None,
     };
     assert!(
@@ -164,11 +168,11 @@ fn test_price_band_grounding_validation() {
 
     // Limit order breaching upper circuit
     let above_band = Decision::PlaceOrder {
-        symbol: "RELIANCE".into(),
+        instrument: InstrumentId::try_new(Exchange::Nse, "RELIANCE").unwrap(),
         side: OrderSide::Buy,
         qty: Quantity::try_new(dec!(10)).unwrap(),
         price_limit: Some(Price::try_new(dec!(2650.00)).unwrap()),
-        algo_id: "ALGO_01".into(),
+        algo_id: AlgoId::parse("ALGO_01").unwrap(),
         rationale: None,
     };
     let err_upper = parser
@@ -181,11 +185,11 @@ fn test_price_band_grounding_validation() {
 
     // Limit order breaching lower circuit
     let below_band = Decision::PlaceOrder {
-        symbol: "RELIANCE".into(),
+        instrument: InstrumentId::try_new(Exchange::Nse, "RELIANCE").unwrap(),
         side: OrderSide::Buy,
         qty: Quantity::try_new(dec!(10)).unwrap(),
         price_limit: Some(Price::try_new(dec!(2350.00)).unwrap()),
-        algo_id: "ALGO_01".into(),
+        algo_id: AlgoId::parse("ALGO_01").unwrap(),
         rationale: None,
     };
     let err_lower = parser
@@ -204,11 +208,11 @@ fn test_reference_price_collar_grounding() {
 
     // Ungrounded order with 25% price deviation
     let ungrounded = Decision::PlaceOrder {
-        symbol: "TCS".into(),
+        instrument: InstrumentId::try_new(Exchange::Nse, "TCS").unwrap(),
         side: OrderSide::Buy,
         qty: Quantity::try_new(dec!(5)).unwrap(),
         price_limit: Some(Price::try_new(dec!(2500.00)).unwrap()),
-        algo_id: "ALGO_01".into(),
+        algo_id: AlgoId::parse("ALGO_01").unwrap(),
         rationale: None,
     };
     let err = parser
@@ -231,11 +235,11 @@ fn test_reference_price_collar_grounding() {
 
     // Grounded order within 10%
     let grounded = Decision::PlaceOrder {
-        symbol: "TCS".into(),
+        instrument: InstrumentId::try_new(Exchange::Nse, "TCS").unwrap(),
         side: OrderSide::Buy,
         qty: Quantity::try_new(dec!(5)).unwrap(),
         price_limit: Some(Price::try_new(dec!(2100.00)).unwrap()),
-        algo_id: "ALGO_01".into(),
+        algo_id: AlgoId::parse("ALGO_01").unwrap(),
         rationale: None,
     };
     assert!(
@@ -262,11 +266,11 @@ fn test_risk_engine_pre_trade_integration() {
     let now = Utc::now();
 
     let valid_decision = Decision::PlaceOrder {
-        symbol: "INFY".into(),
+        instrument: InstrumentId::try_new(Exchange::Nse, "INFY").unwrap(),
         side: OrderSide::Buy,
         qty: Quantity::try_new(dec!(50)).unwrap(),
         price_limit: Some(Price::try_new(dec!(1500.00)).unwrap()),
-        algo_id: "ALGO_01".into(),
+        algo_id: AlgoId::parse("ALGO_01").unwrap(),
         rationale: None,
     };
     assert!(
@@ -277,11 +281,11 @@ fn test_risk_engine_pre_trade_integration() {
 
     // Freeze limit breach
     let oversized_decision = Decision::PlaceOrder {
-        symbol: "INFY".into(),
+        instrument: InstrumentId::try_new(Exchange::Nse, "INFY").unwrap(),
         side: OrderSide::Buy,
         qty: Quantity::try_new(dec!(500)).unwrap(),
         price_limit: Some(Price::try_new(dec!(1500.00)).unwrap()),
-        algo_id: "ALGO_01".into(),
+        algo_id: AlgoId::parse("ALGO_01").unwrap(),
         rationale: None,
     };
     assert!(matches!(
@@ -413,4 +417,69 @@ fn test_prompt_template_and_hashing() {
     // Determinism test
     let hash2 = compute_prompt_hash(&rendered);
     assert_eq!(hash, hash2);
+}
+
+fn place_json(instrument_field: &str) -> String {
+    format!(
+        r#"{{"action":"place_order",{instrument_field},"side":"BUY","qty":"5","algo_id":"ALGO_01"}}"#
+    )
+}
+
+#[test]
+fn test_parser_accepts_qualified_and_object_instrument_and_legacy_symbol() {
+    let parser = DecisionParser::new();
+    for field in [
+        r#""instrument":"BSE:TCS""#,
+        r#""instrument":{"exchange":"BSE","symbol":"TCS"}"#,
+        r#""symbol":"TCS""#,
+    ] {
+        let dec = parser.parse_str(&place_json(field)).expect(field);
+        match dec {
+            Decision::PlaceOrder { instrument, .. } => {
+                let expected = if field.contains("BSE") {
+                    "BSE:TCS"
+                } else {
+                    "NSE:TCS"
+                };
+                assert_eq!(instrument.to_string(), expected);
+            }
+            _ => panic!("Expected PlaceOrder"),
+        }
+    }
+}
+
+#[test]
+fn test_parser_rejects_bare_instrument_string() {
+    let parser = DecisionParser::new();
+    assert!(
+        parser
+            .parse_str(&place_json(r#""instrument":"TCS""#))
+            .is_err()
+    );
+}
+
+#[test]
+fn test_universe_bare_entry_matches_nse_only() {
+    let parser = DecisionParser::new().with_universe(vec!["TCS"]);
+    let nse = parser
+        .parse_and_validate(&place_json(r#""instrument":"NSE:TCS""#), None, None)
+        .map(|_| ());
+    let bse = parser
+        .parse_and_validate(&place_json(r#""instrument":"BSE:TCS""#), None, None)
+        .map(|_| ());
+    assert!(nse.is_ok(), "{nse:?}");
+    assert!(matches!(bse, Err(DecisionError::SymbolNotInUniverse(s)) if s == "BSE:TCS"));
+}
+
+#[test]
+fn test_universe_qualified_entry_matches_exact_instrument() {
+    let parser = DecisionParser::new().with_universe(vec!["BSE:TCS"]);
+    let bse = parser
+        .parse_and_validate(&place_json(r#""instrument":"BSE:TCS""#), None, None)
+        .map(|_| ());
+    let nse = parser
+        .parse_and_validate(&place_json(r#""instrument":"NSE:TCS""#), None, None)
+        .map(|_| ());
+    assert!(bse.is_ok(), "{bse:?}");
+    assert!(matches!(nse, Err(DecisionError::SymbolNotInUniverse(s)) if s == "NSE:TCS"));
 }

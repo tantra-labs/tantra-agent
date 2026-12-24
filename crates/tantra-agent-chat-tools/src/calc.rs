@@ -376,6 +376,7 @@ impl ChatTool for ResearchCalcTool {
                     price: Price::try_new(sc.notional).map_err(|e| invalid(e.to_string()))?,
                     quantity: Quantity::from_u64(1),
                     product,
+                    commodity_class: None,
                 };
                 let b = fees
                     .estimate_order_fees(&request)

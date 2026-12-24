@@ -903,6 +903,7 @@ impl PortfolioReader for MockPortfolioReader {
                 entry_price: Price::try_new(dec!(2400.0)).unwrap(),
                 quantity: Quantity::try_new(dec!(100.0)).unwrap(),
                 remaining_quantity: Quantity::try_new(dec!(100.0)).unwrap(),
+                cost_basis: Money::inr(dec!(240000.0)),
                 entry_date: chrono::NaiveDate::from_ymd_opt(2026, 1, 15).unwrap(),
                 created_at: Utc::now(),
             }],
@@ -923,6 +924,7 @@ impl PortfolioReader for MockPortfolioReader {
             entry_price: Price::try_new(dec!(2400.0)).unwrap(),
             quantity: Quantity::try_new(dec!(100.0)).unwrap(),
             remaining_quantity: Quantity::try_new(dec!(100.0)).unwrap(),
+            cost_basis: Money::inr(dec!(240000.0)),
             entry_date: chrono::NaiveDate::from_ymd_opt(2026, 1, 15).unwrap(),
             created_at: Utc::now(),
         }])
@@ -3138,13 +3140,13 @@ async fn test_propose_trade_tool() {
     assert!(matches!(
         decision,
         Decision::PlaceOrder {
-            symbol,
+            instrument,
             side: OrderSide::Buy,
             qty,
             price_limit: Some(_),
             algo_id,
             ..
-        } if symbol == "RELIANCE" && qty.value() == dec!(100.0) && algo_id == "ALGO_OPS"
+        } if instrument.to_string() == "NSE:RELIANCE" && qty.value() == dec!(100.0) && algo_id == "ALGO_OPS"
     ));
 
     // 2. Validation rejects bad intents.

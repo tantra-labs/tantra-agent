@@ -11,7 +11,9 @@ use tantra_agent_replay::{
     InMemoryDecisionAuditStore, LlmAuditRecord, ReplayError, RiskOutcome,
 };
 use tantra_agent_trader_loop::{SamplingFingerprint, TraderConfig, TraderError, TraderLoop};
-use tantra_core::{Decision, OrderSide, Price, PriceBand, Quantity};
+use tantra_core::{
+    AlgoId, Decision, Exchange, InstrumentId, OrderSide, Price, PriceBand, Quantity,
+};
 use tantra_risk::{OtrConfig, RiskEngine, RiskLimits, RiskRefusal};
 
 struct MockLlm {
@@ -28,11 +30,11 @@ impl LlmProvider for MockLlm {
         Ok((
             "{}".to_string(),
             Decision::PlaceOrder {
-                symbol: "TCS".to_string(),
+                instrument: InstrumentId::try_new(Exchange::Nse, "TCS").expect("instrument"),
                 side: OrderSide::Buy,
                 qty: Quantity::try_new(dec!(20)).expect("qty"),
                 price_limit: Some(Price::try_new(dec!(3500)).expect("price")),
-                algo_id: self.algo.to_string(),
+                algo_id: AlgoId::new(self.algo),
                 rationale: None,
             },
         ))

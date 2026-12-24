@@ -9,7 +9,7 @@ grammar. Every LLM completion on the trading decision surface is parsed into
 
 | Decision Variant | Meaning |
 |------------------|---------|
-| `PlaceOrder` | Submit a new order (symbol, qty, price_limit, algo_id, side, order_type) |
+| `PlaceOrder` | Submit a new order (instrument (EXCHANGE:SYMBOL), qty, price_limit, algo_id, side, order_type) |
 | `ModifyOrder` | Amend an open order (new_qty, new_price, algo_id) |
 | `CancelOrder` | Cancel a single order (order_id, algo_id) |
 | `CancelAll` | Cancel all orders (algo_id) |
@@ -57,7 +57,7 @@ All prices/quantities are `rust_decimal::Decimal` (via `tantra_core::Price`). No
 | `Json` | Structural JSON parse failure |
 | `EmptyAlgoId` | Algo ID empty after trim |
 | `InvalidAlgoIdFormat` | Algo ID violates `^[A-Z0-9_]{4,32}$` |
-| `EmptySymbol` | Order symbol empty |
+| `EmptySymbol` | Not produced for `PlaceOrder` since schema v22 (`InstrumentId` cannot be empty) |
 | `SymbolNotInUniverse` | Symbol not in `allowed_universe` |
 | `NonPositiveQuantity` | Qty ≤ 0 |
 | `NonPositivePrice` | Price ≤ 0 |

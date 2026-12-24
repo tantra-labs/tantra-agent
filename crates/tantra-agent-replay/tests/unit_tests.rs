@@ -13,26 +13,26 @@ use tantra_agent_replay::{
     AuditChainLedger, JsonlPromptCache, LlmAuditRecord, PromptCache, PromptReplayer, ReplayError,
     ReplayMode, SqlitePromptCache, verify_hash_chain,
 };
-use tantra_core::{Decision, OrderSide, Price, Quantity};
+use tantra_core::{AlgoId, Decision, Exchange, InstrumentId, OrderSide, Price, Quantity};
 
 fn sample_decision_buy(symbol: &str, qty: u64, price: u64) -> Decision {
     Decision::PlaceOrder {
-        symbol: symbol.to_string(),
+        instrument: InstrumentId::try_new(Exchange::Nse, symbol).unwrap(),
         side: OrderSide::Buy,
         qty: Quantity::from_u64(qty),
         price_limit: Some(Price::try_new(Decimal::from(price)).unwrap()),
-        algo_id: "ALGO_MOMENTUM_V1".to_string(),
+        algo_id: AlgoId::parse("ALGO_MOMENTUM_V1").unwrap(),
         rationale: Some("Bullish breakout".to_string()),
     }
 }
 
 fn sample_decision_sell(symbol: &str, qty: u64, price: u64) -> Decision {
     Decision::PlaceOrder {
-        symbol: symbol.to_string(),
+        instrument: InstrumentId::try_new(Exchange::Nse, symbol).unwrap(),
         side: OrderSide::Sell,
         qty: Quantity::from_u64(qty),
         price_limit: Some(Price::try_new(Decimal::from(price)).unwrap()),
-        algo_id: "ALGO_MOMENTUM_V1".to_string(),
+        algo_id: AlgoId::parse("ALGO_MOMENTUM_V1").unwrap(),
         rationale: Some("Take profit target".to_string()),
     }
 }
@@ -249,7 +249,7 @@ async fn test_sqlite_wal_prompt_cache() {
 async fn test_prompt_replayer_intercept_query() {
     let mut ledger = AuditChainLedger::new();
     let prompt1 = "Prompt 1: buy RELIANCE";
-    let raw1 = r#"{"action":"place_order","symbol":"RELIANCE","side":"BUY","qty":"10","algo_id":"ALGO_01"}"#;
+    let raw1 = r#"{"action":"place_order","instrument":"NSE:RELIANCE","side":"BUY","qty":"10","algo_id":"ALGO_01"}"#;
     let d1 = sample_decision_buy("RELIANCE", 10, 2500);
 
     ledger.append(LlmAuditRecord::new(
@@ -360,11 +360,11 @@ proptest! {
         for i in 0..n {
             let side = if sides[i] { OrderSide::Buy } else { OrderSide::Sell };
             let dec = Decision::PlaceOrder {
-                symbol: symbols[i].clone(),
+                instrument: InstrumentId::try_new(Exchange::Nse, &symbols[i]).unwrap(),
                 side,
                 qty: Quantity::from_u64(quantities[i]),
                 price_limit: Some(Price::try_new(Decimal::from(prices[i])).unwrap()),
-                algo_id: "ALGO_PROPTEST".to_string(),
+                algo_id: AlgoId::parse("ALGO_PROPTEST").unwrap(),
                 rationale: Some(format!("Step {i}")),
             };
 

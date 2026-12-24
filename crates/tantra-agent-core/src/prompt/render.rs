@@ -132,7 +132,7 @@ pub fn render_trading_decision_system_prompt(name: &str, universe: &[String]) ->
         "You are the closed-grammar trading decision engine for strategy '{name}'.\n\
          {universe_line}\n\
          Respond with EXACTLY ONE JSON object using the closed Decision grammar.\n\
-         Valid actions: place_order (fields: symbol, side, qty, price_limit, algo_id, rationale), \
+         Valid actions: place_order (fields: instrument \"EXCHANGE:SYMBOL\" e.g. \"NSE:RELIANCE\", side, qty, price_limit, algo_id, rationale), \
          modify_order (instrument, new_qty, new_price, algo_id, rationale), \
          cancel_order (instrument, algo_id, rationale), \
          cancel_all (algo_id, reason), hold (reason).\n\

@@ -7,7 +7,7 @@ use chrono::Utc;
 use rust_decimal_macros::dec;
 use tantra_agent_llm::{LlmError, LlmProvider};
 use tantra_agent_trader_loop::{TraderConfig, TraderLoop};
-use tantra_core::{Decision, OrderSide, Price, Quantity};
+use tantra_core::{AlgoId, Decision, Exchange, InstrumentId, OrderSide, Price, Quantity};
 use tantra_risk::{OtrConfig, RiskEngine, RiskLimits};
 
 struct MockLlm;
@@ -55,11 +55,11 @@ fn test_trader_loop_evaluates_decision_against_risk_engine() {
     );
 
     let valid_decision = Decision::PlaceOrder {
-        symbol: "TCS".to_string(),
+        instrument: InstrumentId::try_new(Exchange::Nse, "TCS").expect("instrument"),
         side: OrderSide::Buy,
         qty: Quantity::try_new(dec!(20)).unwrap(),
         price_limit: Some(Price::try_new(dec!(3500)).unwrap()),
-        algo_id: "ALGO_01".to_string(),
+        algo_id: AlgoId::parse("ALGO_01").expect("algo"),
         rationale: None,
     };
 
@@ -71,11 +71,11 @@ fn test_trader_loop_evaluates_decision_against_risk_engine() {
     );
 
     let oversized_decision = Decision::PlaceOrder {
-        symbol: "TCS".to_string(),
+        instrument: InstrumentId::try_new(Exchange::Nse, "TCS").expect("instrument"),
         side: OrderSide::Buy,
         qty: Quantity::try_new(dec!(100)).unwrap(),
         price_limit: Some(Price::try_new(dec!(3500)).unwrap()),
-        algo_id: "ALGO_01".to_string(),
+        algo_id: AlgoId::parse("ALGO_01").expect("algo"),
         rationale: None,
     };
 

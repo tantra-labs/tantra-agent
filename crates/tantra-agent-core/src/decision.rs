@@ -3,7 +3,7 @@
 //! Language models are untrusted for direct execution.
 //! This module strictly enforces:
 //! - Closed enum parsing using [`tantra-core::Decision`] with `deny_unknown_fields`.
-//! - Strict symbol universe verification (rejects unknown / undefined instruments).
+//! - Strict universe verification (`EX:SYM` entries match exactly; bare `SYM` entries match NSE only).
 //! - Strictly positive quantities and limit prices (zero float arithmetic).
 //! - Mandatory SEBI `algo_id` format matching `^[A-Z0-9_]{4,32}$`.
 //! - Grounding checks: asserts limit orders sit within instrument's active [`PriceBand`]
@@ -35,7 +35,8 @@ pub fn is_valid_sebi_algo_id(algo_id: &str) -> bool {
 /// Strict parser and safety validator for AI/LLM decisions.
 #[derive(Debug, Clone)]
 pub struct DecisionParser {
-    /// Allowed trading universe symbols (if None, any non-empty symbol is allowed)
+    /// Allowed universe: `EX:SYM` entries match that exact instrument, bare `SYM` entries match
+    /// the NSE instrument only (if None, any instrument is allowed)
     pub allowed_universe: Option<HashSet<String>>,
     /// Maximum allowed deviation percentage for limit prices relative to market reference price.
     /// Default is 20.0 (i.e. ±20% price collar).
@@ -183,21 +184,21 @@ impl DecisionParser {
 
         match decision {
             Decision::PlaceOrder {
-                symbol,
+                instrument,
                 qty,
                 price_limit,
                 algo_id,
                 ..
             } => {
-                let trimmed_sym = symbol.trim();
-                if trimmed_sym.is_empty() {
-                    return Err(DecisionError::EmptySymbol);
-                }
-
-                // Universe validation
+                // Universe validation: `EX:SYM` entries match exactly; bare `SYM`
+                // entries mean the NSE instrument with that symbol.
                 if let Some(universe) = &self.allowed_universe {
-                    if !universe.contains(trimmed_sym) {
-                        return Err(DecisionError::SymbolNotInUniverse(trimmed_sym.to_string()));
+                    let qualified = instrument.to_string();
+                    let nse_bare = qualified.strip_prefix("NSE:");
+                    let allowed = universe.contains(&qualified)
+                        || nse_bare.is_some_and(|sym| universe.contains(sym));
+                    if !allowed {
+                        return Err(DecisionError::SymbolNotInUniverse(qualified));
                     }
                 }
 
@@ -207,7 +208,7 @@ impl DecisionParser {
                 }
 
                 // Algo ID validation
-                self.validate_algo_id(algo_id)?;
+                self.validate_algo_id(algo_id.as_str())?;
 
                 // Limit price validation & grounding check
                 if let Some(limit) = price_limit {
@@ -250,7 +251,7 @@ impl DecisionParser {
                 algo_id,
                 ..
             } => {
-                self.validate_algo_id(algo_id)?;
+                self.validate_algo_id(algo_id.as_str())?;
 
                 if let Some(qty) = new_qty {
                     if !qty.is_positive() {
@@ -276,13 +277,13 @@ impl DecisionParser {
             }
             Decision::CancelOrder { algo_id, .. } => {
                 if let Some(id) = algo_id {
-                    self.validate_algo_id(id)?;
+                    self.validate_algo_id(id.as_str())?;
                 }
                 Ok(())
             }
             Decision::CancelAll { algo_id, .. } => {
                 if let Some(id) = algo_id {
-                    self.validate_algo_id(id)?;
+                    self.validate_algo_id(id.as_str())?;
                 }
                 Ok(())
             }

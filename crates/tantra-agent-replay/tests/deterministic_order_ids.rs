@@ -2,15 +2,15 @@
 
 use rust_decimal_macros::dec;
 use tantra_agent_replay::PromptReplayer;
-use tantra_core::{Decision, OrderSide, Quantity};
+use tantra_core::{AlgoId, Decision, Exchange, InstrumentId, OrderSide, Quantity};
 
 fn place_order() -> Decision {
     Decision::PlaceOrder {
-        symbol: "RELIANCE".into(),
+        instrument: InstrumentId::try_new(Exchange::Nse, "RELIANCE").unwrap(),
         side: OrderSide::Buy,
         qty: Quantity::try_new(dec!(10)).expect("valid qty"),
         price_limit: None,
-        algo_id: "ALGO-1".into(),
+        algo_id: AlgoId::parse("ALGO-1").unwrap(),
         rationale: None,
     }
 }

@@ -10,7 +10,7 @@ use tantra_agent_mcp::{McpError, McpServer};
 use tantra_agent_replay::{
     DecisionAuditWriter, InMemoryDecisionAuditStore, LlmAuditRecord, RiskOutcome,
 };
-use tantra_core::{Decision, OrderSide, Price, Quantity};
+use tantra_core::{AlgoId, Decision, Exchange, InstrumentId, OrderSide, Price, Quantity};
 use tantra_risk::RiskRefusal;
 
 const TS: &str = "2026-11-28T09:15:00Z";
@@ -29,11 +29,11 @@ fn record() -> LlmAuditRecord {
         "PROMPT",
         "RESPONSE",
         Decision::PlaceOrder {
-            symbol: "TCS".into(),
+            instrument: InstrumentId::try_new(Exchange::Nse, "TCS").expect("instrument"),
             side: OrderSide::Buy,
             qty: Quantity::try_new(dec!(20)).expect("qty"),
             price_limit: Some(Price::try_new(dec!(3500)).expect("px")),
-            algo_id: "ALGO_X".into(),
+            algo_id: AlgoId::parse("ALGO_X").expect("algo"),
             rationale: None,
         },
     )

@@ -91,11 +91,12 @@ fn test_accept_candidate_rejects_stale_decision() {
         "prompt",
         "{\"action\":\"hold\",\"reason\":\"flat\"}",
         Decision::PlaceOrder {
-            symbol: "TCS".to_string(),
+            instrument: tantra_core::InstrumentId::try_new(tantra_core::Exchange::Nse, "TCS")
+                .unwrap(),
             side: tantra_core::OrderSide::Buy,
             qty: tantra_core::Quantity::try_new(Default::default()).unwrap(),
             price_limit: None,
-            algo_id: "ALGO_01".to_string(),
+            algo_id: tantra_core::AlgoId::parse("ALGO_01").unwrap(),
             rationale: None,
         },
     );

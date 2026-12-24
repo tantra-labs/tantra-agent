@@ -10,7 +10,7 @@ use std::path::Path;
 
 use tantra_agent_core::{compute_prompt_hash, sha256_hex};
 use tantra_agent_llm::LlmProvider;
-use tantra_core::{Decision, Exchange, InstrumentId, OrderRequest, OrderSide, OrderType};
+use tantra_core::{Decision, OrderRequest, OrderSide, OrderType};
 
 use crate::audit::{ChainedLlmAuditRecord, LlmAuditRecord};
 use crate::cache::{JsonlPromptCache, PromptCache};
@@ -223,27 +223,20 @@ impl PromptReplayer {
     /// record reproduces the same ids and distinct prompts yield distinct ids.
     pub fn decision_to_orders(
         decision: &Decision,
-        fallback_algo_id: &str,
+        _fallback_algo_id: &str,
         id_seed: &str,
     ) -> Vec<OrderRequest> {
         match decision {
             Decision::PlaceOrder {
-                symbol,
+                instrument,
                 side,
                 qty,
                 price_limit,
                 algo_id,
                 ..
             } => {
-                let aid = if algo_id.trim().is_empty() {
-                    fallback_algo_id.to_string()
-                } else {
-                    algo_id.clone()
-                };
-
-                let Ok(inst) = InstrumentId::try_new(Exchange::Nse, symbol) else {
-                    return Vec::new();
-                };
+                let aid = algo_id.as_str().to_string();
+                let inst = instrument.clone();
                 let order_type = match price_limit {
                     Some(limit) => OrderType::Limit(*limit),
                     None => OrderType::Market,
