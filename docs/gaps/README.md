@@ -9,7 +9,6 @@ Per workspace rule `.agents/rules/gap-tracking.md`:
 
 | # | Title | Area |
 |---|-------|------|
-| [0019](0019-fail-closed-approval-gate-and-clock.md) | Retire legacy unclocked `JobSpec::new` callers in runtime/UI (stores & memory clock-injected in `2773d26`) | `tantra-agent-core`, `tantra-runtime`, `tantra-ui` (low) |
 | [0021](0021-trader-loop-audit-composition-root.md) | Wire `TraderLoop` actor with `DecisionAuditWriter` in `tantra-runtime` (`run_with_context` landed in `477b333`) | `tantra-runtime` (medium) |
 | [0025](0025-agent-spec-delegation-and-coordination-mode.md) | Wire `tantra.jsonc` specialist registry and `CoordinationMode` in `tantra-runtime` (`DelegateTool`, allowlist, budget & contract landed in `2773d26`, `b133cbe`) | `tantra-runtime` (low) |
 | [0029](0029-calendar-reader-adapter-and-dossier-display-fields.md) | Dossier producers leave the display fields empty | dossier producers |
@@ -18,6 +17,7 @@ Per workspace rule `.agents/rules/gap-tracking.md`:
 
 | # | Title | Closed In |
 |---|---|-----------|
+| 0019 | Unclocked `JobSpec::new` | 2026-12-25: `a1a9484` removed it; only tests called it (the runtime and ui callers use the runtime's own `JobSpec`) |
 | 0013 | No total context budget or compaction, `context_window()` unused, no retries or cost cap | Closed 2026-12-08 (`b133cbe`, `2773d26`): `ModelInfo.context` propagated into `OpenAiCompatibleProvider::context_window`; `RetryingProvider<P>` (exponential backoff + jitter, `Retry-After`) & `FallbackProvider`; `ContextBudget` oldest-tool compaction exporting `$tantra/ref` handles; `TurnConfig.max_total_tokens` & session/turn cost cap. Tests `resilience_tests`, `hardening_and_delegation_tests`. |
 | 0014 | Tool results and fetched content reached the model with no trust boundary | Closed 2026-12-08 (`2773d26`, `b133cbe`, `477b333`): `<<<TANTRA_TOOL_RESULT>>>` envelope with `"trust": "internal" \| "external"` + `TOOL_RESULT_TRUST_CONTRACT` in `DEFAULT_CHAT_BASE_PROMPT`; `ToolTraits::untrusted_output` + turn-level taint tracking requiring fresh confirmation for mutating/execute/trade tools; `truncate_json_structurally`; `ToolError::InvalidArguments` instead of `Value::Null`. Tests `hardening_and_delegation_tests`, `unit_tests`. |
 | 0016 | MCP HTTP/SSE transport: no authentication, session leak, `/rpc` bypass, single static runtime token | Closed 2026-12-08 (`477b333`): `McpAuth` trait + `BearerTokenAuth` fail-closed (non-loopback bind without auth refused), server-minted caller-bound sessions + 401/403, `SseSessionGuard` `unregister` on drop, Origin allowlist + `DefaultBodyLimit`, and per-request caller token forwarding via `RuntimeLibraryClient::with_caller_token`. Tests `hardening_and_screener_tests`, `unit_tests`. |
