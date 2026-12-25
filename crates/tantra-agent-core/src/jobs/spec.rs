@@ -83,12 +83,8 @@ pub enum JobResult {
 }
 
 impl JobSpec {
-    /// Create a new active, read-only job with the given id and goal.
-    pub fn new(id: impl Into<String>, goal: impl Into<String>) -> Self {
-        Self::new_at(id, goal, Utc::now())
-    }
-
-    /// Like [`JobSpec::new`] but stamps the caller-supplied `now` (adapter-boundary clock).
+    /// Create a new active, read-only job with the given id and goal, stamped with the
+    /// caller-supplied `now` (adapter-boundary clock; there is no unclocked constructor).
     pub fn new_at(id: impl Into<String>, goal: impl Into<String>, now: DateTime<Utc>) -> Self {
         Self {
             id: id.into(),

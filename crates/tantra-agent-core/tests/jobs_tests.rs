@@ -27,9 +27,12 @@ fn at_ist(y: i32, mo: u32, d: u32, h: u32, mi: u32) -> DateTime<Utc> {
 }
 
 fn active_job(id: &str, schedule: &str) -> JobSpec {
-    JobSpec::new(id.to_string(), "daily scanner".to_string())
-        .with_schedule(schedule.to_string())
-        .with_created_at(at_ist(2026, 11, 9, 0, 0).to_rfc3339())
+    JobSpec::new_at(
+        id.to_string(),
+        "daily scanner".to_string(),
+        at_ist(2026, 11, 9, 0, 0),
+    )
+    .with_schedule(schedule.to_string())
 }
 
 #[tokio::test]
@@ -245,7 +248,11 @@ async fn test_approval_gate_implementations() {
 
 #[tokio::test]
 async fn test_job_spec_defaults() {
-    let spec = JobSpec::new("x".to_string(), "g".to_string());
+    let spec = JobSpec::new_at(
+        "x".to_string(),
+        "g".to_string(),
+        DateTime::<Utc>::UNIX_EPOCH,
+    );
     assert_eq!(spec.id, "x");
     assert!(spec.read_only);
     assert!(matches!(spec.status, JobStatus::Active));
