@@ -144,6 +144,7 @@ pub struct McpServer {
     loop_port: Option<Arc<dyn StrategyLoopPort>>,
     run_jobs: Option<Arc<dyn RunJobPort>>,
     dossier_sink: Option<Arc<dyn DossierSinkPort>>,
+    research_progress: Option<Arc<dyn tantra_agent_core::ResearchProgressSink>>,
     decision_audit: Option<Arc<dyn DecisionAuditReader>>,
     screener: Option<Arc<dyn ScreenerPort>>,
     universe: Option<Arc<dyn UniversePort>>,
@@ -183,6 +184,7 @@ impl McpServer {
             loop_port: None,
             run_jobs: None,
             dossier_sink: None,
+            research_progress: None,
             decision_audit: None,
             screener: None,
             universe: None,
@@ -385,12 +387,29 @@ impl McpServer {
         self
     }
 
+    /// Attach the research progress sink enabling `report_research_step`.
+    pub fn with_research_progress_sink(
+        mut self,
+        sink: Arc<dyn tantra_agent_core::ResearchProgressSink>,
+    ) -> Self {
+        self.research_progress = Some(sink);
+        self
+    }
+
     fn dossier_sink(&self) -> Result<&Arc<dyn DossierSinkPort>, McpError> {
         self.dossier_sink.as_ref().ok_or_else(|| {
             McpError::Unavailable(
                 "dossier store not configured; wired by the tantra-runtime composition root ; a standalone mcp_stdio_server has none (tantra-agent gap 0026)".into(),
             )
         })
+    }
+
+    fn research_progress_sink(
+        &self,
+    ) -> Result<&Arc<dyn tantra_agent_core::ResearchProgressSink>, McpError> {
+        self.research_progress
+            .as_ref()
+            .ok_or_else(|| McpError::Unavailable("research progress sink not configured".into()))
     }
 
     async fn publish_research_dossier(
@@ -408,6 +427,7 @@ impl McpServer {
             .map_err(|e| McpError::InvalidArguments(e.to_string()))?;
         let receipt = dossier.receipt();
         let mut agent_checked = Vec::new();
+        let mut attested_ids = Vec::new();
         for id in receipt.data_ref_ids() {
             let uri = if id.starts_with("$tantra/ref/") {
                 id.clone()
@@ -424,6 +444,7 @@ impl McpServer {
                 )));
             }
             agent_checked.push(format!("data_ref:{id}"));
+            attested_ids.push(id.clone());
         }
         // Defence in depth: tantra-core already rejects an evidence-free verified receipt at
         // deserialization (InvalidArguments); keep the gate here in case that invariant loosens.
@@ -438,11 +459,16 @@ impl McpServer {
         }
         let sink = self.dossier_sink()?;
         let mut published = sink
-            .publish_dossier(session, dossier.clone())
+            .publish_dossier(session, dossier.clone(), &attested_ids)
             .await
             .map_err(map_dossier_err)?;
-        agent_checked.append(&mut published.checked);
-        published.checked = agent_checked;
+        let mut merged_checked = Vec::with_capacity(agent_checked.len() + published.checked.len());
+        for item in agent_checked.into_iter().chain(published.checked) {
+            if !merged_checked.contains(&item) {
+                merged_checked.push(item);
+            }
+        }
+        published.checked = merged_checked;
         let id = published.dossier_id.to_string();
         let status = serde_json::to_value(published.effective_status)
             .ok()
@@ -469,6 +495,55 @@ impl McpServer {
             ],
             include_tools: vec![],
         });
+        serde_json::to_value(envelope).map_err(McpError::Json)
+    }
+
+    async fn report_research_step(
+        &self,
+        arguments: serde_json::Value,
+        session: Option<SessionId>,
+    ) -> Result<serde_json::Value, McpError> {
+        use tantra_agent_core::{ResearchProgressEvent, ResearchStepStatus};
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Args {
+            step: String,
+            status: ResearchStepStatus,
+            message: String,
+            #[serde(default)]
+            fraction: Option<serde_json::Value>,
+        }
+        let args: Args = serde_json::from_value(arguments)
+            .map_err(|e| McpError::InvalidArguments(e.to_string()))?;
+        let trimmed_step = args.step.trim();
+        if trimmed_step.is_empty() || args.step.chars().count() > 128 {
+            return Err(McpError::InvalidArguments(
+                "step must be non-empty and at most 128 characters".into(),
+            ));
+        }
+        if args.message.chars().count() > 1024 {
+            return Err(McpError::InvalidArguments(
+                "message must be at most 1024 characters".into(),
+            ));
+        }
+        let fraction = match args.fraction.as_ref() {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(parse_progress_fraction(v)?),
+        };
+        let event = ResearchProgressEvent {
+            step: trimmed_step.to_string(),
+            status: args.status,
+            message: args.message,
+            fraction,
+        };
+        self.research_progress_sink()?
+            .report_progress(session, event.clone())
+            .await
+            .map_err(map_dossier_err)?;
+        let envelope = TantraResultEnvelope::ok(
+            format!("Research step '{}'", event.step),
+            serde_json::to_value(&event)?,
+        );
         serde_json::to_value(envelope).map_err(McpError::Json)
     }
 
@@ -976,6 +1051,9 @@ impl McpServer {
             "get_research_dossier" => {
                 return self.get_research_dossier(arguments, session).await;
             }
+            "report_research_step" => {
+                return self.report_research_step(arguments, session).await;
+            }
             "run_backtest" | "get_backtest_run" | "optimize_strategy" | "get_sweep_job" => {
                 self.call_run_job_tool(name, arguments).await?
             }
@@ -1068,6 +1146,7 @@ impl McpServer {
                 | "tantra_read_result"
                 | "publish_research_dossier"
                 | "get_research_dossier"
+                | "report_research_step"
                 | "get_indicator_catalog"
                 | "check_spec"
         );
@@ -1920,6 +1999,49 @@ fn apply_jq_to_envelope(
         apply_jq(&envelope, filter).map_err(|e| McpError::InvalidArguments(format!("_jq: {e}")))?;
     envelope["data"] = filtered;
     Ok(envelope)
+}
+
+fn parse_progress_fraction(v: &serde_json::Value) -> Result<rust_decimal::Decimal, McpError> {
+    use rust_decimal::Decimal;
+    use std::str::FromStr;
+
+    let d = match v {
+        Value::String(s) => {
+            let trimmed = s.trim();
+            Decimal::from_str(trimmed)
+                .or_else(|_| Decimal::from_scientific(trimmed))
+                .map_err(|_| {
+                    McpError::InvalidArguments(format!("fraction '{s}' is not a valid Decimal"))
+                })?
+        }
+        Value::Number(n) => {
+            if let Some(u) = n.as_u64() {
+                Decimal::from(u)
+            } else if let Some(i) = n.as_i64() {
+                Decimal::from(i)
+            } else {
+                let raw = n.to_string();
+                Decimal::from_str(&raw)
+                    .or_else(|_| Decimal::from_scientific(&raw))
+                    .map_err(|_| {
+                        McpError::InvalidArguments(format!(
+                            "fraction '{raw}' is not a valid Decimal"
+                        ))
+                    })?
+            }
+        }
+        _ => {
+            return Err(McpError::InvalidArguments(
+                "fraction must be a decimal string or number".into(),
+            ));
+        }
+    };
+    if d < Decimal::ZERO || d > Decimal::ONE {
+        return Err(McpError::InvalidArguments(format!(
+            "fraction must be in [0, 1], got {d}"
+        )));
+    }
+    Ok(d)
 }
 
 fn map_dossier_err(e: DossierSinkError) -> McpError {

@@ -43,7 +43,10 @@ pub use agent_spec::{AgentBudget, AgentSpec, OutputContract, SpecPrompt, SpecPro
 pub use decision::{
     DecisionParser, SEBI_ALGO_ID_REGEX, extract_json_payload, is_valid_sebi_algo_id,
 };
-pub use dossier_sink::{DossierSinkError, DossierSinkPort, PublishedDossier};
+pub use dossier_sink::{
+    DossierSinkError, DossierSinkPort, PublishedDossier, ResearchProgressEvent,
+    ResearchProgressSink, ResearchStepStatus,
+};
 pub use error::{CatalogError, DecisionError};
 pub use indicators::{
     IndicatorCatalog, IndicatorCategory, IndicatorInvocation, IndicatorSpec, ParameterSpec,

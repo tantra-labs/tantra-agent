@@ -9,14 +9,14 @@ Per workspace rule `.agents/rules/gap-tracking.md`:
 
 | # | Title | Area |
 |---|-------|------|
-| [0021](0021-trader-loop-audit-composition-root.md) | Wire `TraderLoop` actor with `DecisionAuditWriter` in `tantra-runtime` (`run_with_context` landed in `477b333`) | `tantra-runtime` (medium) |
-| [0025](0025-agent-spec-delegation-and-coordination-mode.md) | Wire `tantra.jsonc` specialist registry and `CoordinationMode` in `tantra-runtime` (`DelegateTool`, allowlist, budget & contract landed in `2773d26`, `b133cbe`) | `tantra-runtime` (low) |
 | [0029](0029-calendar-reader-adapter-and-dossier-display-fields.md) | Dossier producers leave the display fields empty | dossier producers |
 
 ## Closed Gaps
 
 | # | Title | Closed In |
 |---|---|-----------|
+| 0021 | Wire `TraderLoop` actor with `DecisionAuditWriter` in `tantra-runtime` | Closed 2026-12-26 (root plan 0027 step 21): `tantra-runtime` wired `TraderLoopActor` (`trader_loop.rs`) with `SqliteDecisionAuditStore` on `TANTRA_DECISION_AUDIT_DB`, live `QuoteReader` `Price` and `RiskEngine` `PriceBand` via `TraderLoop::run_with_context`, and attached `DecisionAuditReader` to `McpServer` for `explain_decision`; verified in `tantra-runtime-server` `step21_agent_mcp_wiring_tests`. |
+| 0025 | Wire `tantra.jsonc` specialist registry and `CoordinationMode` in `tantra-runtime` | Closed 2026-12-26 (root plan 0027 step 21): `tantra-runtime` wired `specialists.rs` (`load_specialists_from_paths`, `CoordinationConfig`, `SpecialistRegistry`, `apply_specialists`) into `ChatRuntime` / ACP for both `Delegate` (`DelegateTool`) and `Inline` (`apply_inline_coordination`) per-model routing; verified in `tantra-runtime-server` `step21_agent_mcp_wiring_tests`. |
 | 0019 | Unclocked `JobSpec::new` | 2026-12-25: `a1a9484` removed it; only tests called it (the runtime and ui callers use the runtime's own `JobSpec`) |
 | 0013 | No total context budget or compaction, `context_window()` unused, no retries or cost cap | Closed 2026-12-08 (`b133cbe`, `2773d26`): `ModelInfo.context` propagated into `OpenAiCompatibleProvider::context_window`; `RetryingProvider<P>` (exponential backoff + jitter, `Retry-After`) & `FallbackProvider`; `ContextBudget` oldest-tool compaction exporting `$tantra/ref` handles; `TurnConfig.max_total_tokens` & session/turn cost cap. Tests `resilience_tests`, `hardening_and_delegation_tests`. |
 | 0014 | Tool results and fetched content reached the model with no trust boundary | Closed 2026-12-08 (`2773d26`, `b133cbe`, `477b333`): `<<<TANTRA_TOOL_RESULT>>>` envelope with `"trust": "internal" \| "external"` + `TOOL_RESULT_TRUST_CONTRACT` in `DEFAULT_CHAT_BASE_PROMPT`; `ToolTraits::untrusted_output` + turn-level taint tracking requiring fresh confirmation for mutating/execute/trade tools; `truncate_json_structurally`; `ToolError::InvalidArguments` instead of `Value::Null`. Tests `hardening_and_delegation_tests`, `unit_tests`. |

@@ -47,14 +47,15 @@ pub enum DossierSinkError {
 }
 
 /// Where verified research dossiers are persisted; implemented by the tantra-runtime composition root
-/// (caller-scoped via the session → caller binding), tantra-agent gap 0023.
+/// (caller-scoped via the session → caller binding), tantra-agent gap 0023 / tantra-runtime gap 0049.
 #[async_trait::async_trait]
 pub trait DossierSinkPort: Send + Sync {
-    /// Persist a dossier.
+    /// Persist a dossier along with the data reference IDs verified in the caller's MCP session.
     async fn publish_dossier(
         &self,
         session: Option<SessionId>,
         dossier: ResearchDossier,
+        attested_data_refs: &[String],
     ) -> Result<PublishedDossier, DossierSinkError>;
 
     /// Read a dossier by id.
@@ -63,4 +64,41 @@ pub trait DossierSinkPort: Send + Sync {
         session: Option<SessionId>,
         dossier_id: DossierId,
     ) -> Result<ResearchDossier, DossierSinkError>;
+}
+
+/// Lifecycle status of a step in an active research workflow (tantra-runtime gap 0047).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResearchStepStatus {
+    /// Step is actively executing.
+    Running,
+    /// Step completed cleanly.
+    Completed,
+    /// Step failed.
+    Failed,
+}
+
+/// Incremental progress notification emitted during a research workflow (tantra-runtime gap 0047).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResearchProgressEvent {
+    /// Canonical step identifier (`1..=128` chars).
+    pub step: String,
+    /// Current lifecycle status of the step.
+    pub status: ResearchStepStatus,
+    /// Human-readable status summary (`<= 1024` chars).
+    pub message: String,
+    /// Optional completion fraction in `[0, 1]`.
+    pub fraction: Option<rust_decimal::Decimal>,
+}
+
+/// Sink receiving incremental research step progress notifications; implemented by the
+/// tantra-runtime composition root (tantra-runtime gap 0047).
+#[async_trait::async_trait]
+pub trait ResearchProgressSink: Send + Sync {
+    /// Report progress for a research step within `session`.
+    async fn report_progress(
+        &self,
+        session: Option<SessionId>,
+        event: ResearchProgressEvent,
+    ) -> Result<(), DossierSinkError>;
 }

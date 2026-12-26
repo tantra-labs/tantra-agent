@@ -905,6 +905,40 @@ pub fn list_tool_definitions() -> Vec<serde_json::Value> {
                 "additionalProperties": false
             }
         }),
+        json!({
+            "name": "report_research_step",
+            "description": "Report incremental progress for a research workflow step to the host runtime.",
+            "category": "research",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "step": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128,
+                        "description": "Step identifier (1..=128 chars)"
+                    },
+                    "status": {
+                        "type": "string",
+                        "enum": ["running", "completed", "failed"],
+                        "description": "Lifecycle status of the step"
+                    },
+                    "message": {
+                        "type": "string",
+                        "maxLength": 1024,
+                        "description": "Human-readable progress message (<= 1024 chars)"
+                    },
+                    "fraction": {
+                        "type": ["string", "number"],
+                        "minimum": 0,
+                        "maximum": 1,
+                        "description": "Optional completion fraction in [0, 1], parsed as exact Decimal"
+                    }
+                },
+                "required": ["step", "status", "message"],
+                "additionalProperties": false
+            }
+        }),
     ]
     .into_iter()
     .chain(strategy_loop_tool_definitions())

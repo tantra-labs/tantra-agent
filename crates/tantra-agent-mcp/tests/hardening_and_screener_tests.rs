@@ -333,6 +333,7 @@ impl DossierSinkPort for MemDossierSink {
         &self,
         _session: Option<SessionId>,
         dossier: ResearchDossier,
+        _attested_data_refs: &[String],
     ) -> Result<PublishedDossier, DossierSinkError> {
         let id = dossier.dossier_id();
         let claimed = dossier.receipt().status();

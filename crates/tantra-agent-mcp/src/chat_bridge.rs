@@ -108,6 +108,7 @@ fn is_untrusted_quant_tool(name: &str, risk: ToolRisk) -> bool {
             | "tantra_price_derivatives"
             | "tantra_garch_volatility"
             | "get_research_dossier"
+            | "report_research_step"
             | "explain_decision"
             | "get_backtest_run"
             | "get_sweep_job"
