@@ -36,21 +36,7 @@ where
     CALLER_BEARER_TOKEN.scope(sanitized, fut).await
 }
 
-/// Routes this client calls as `(METHOD, path)`, relative to `/api/v2`, in OpenAPI `{param}`
-/// spelling. Checked against the runtime's `openapi.v2.json` by `tests/runtime_contract.rs`.
-pub const RUNTIME_ROUTES: &[(&str, &str)] = &[
-    ("GET", "/studies/library/entries"),
-    ("GET", "/studies/library/entries/{id}"),
-    ("POST", "/studies/indicators/compute"),
-    ("POST", "/studies/signal-study"),
-    ("POST", "/studies/strategy-loop/evaluate"),
-    ("POST", "/studies/strategy-loop/sweep"),
-    ("POST", "/studies/strategy-loop/recommend-hedge"),
-    ("POST", "/backtests"),
-    ("GET", "/backtests/{id}"),
-    ("POST", "/sweeps"),
-    ("GET", "/sweeps/{id}"),
-];
+pub use crate::runtime_ops::RUNTIME_ROUTES;
 
 /// Maximum accepted response body size (16 MiB).
 pub const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;

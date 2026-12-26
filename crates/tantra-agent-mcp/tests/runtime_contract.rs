@@ -1,8 +1,11 @@
 //! Contract test: the routes and strategy-loop request fields `RuntimeLibraryClient` uses must
 //! exist (and not be deprecated) in the runtime's committed `openapi.v2.json`.
 
+use std::fmt::Write as _;
+
 use serde_json::Value;
-use tantra_agent_mcp::RUNTIME_ROUTES;
+use sha2::{Digest, Sha256};
+use tantra_agent_mcp::{RUNTIME_ROUTES, runtime_ops};
 
 const ARTIFACT: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -46,6 +49,39 @@ fn assert_fields(doc: &Value, schema: &Value, fields: &[&str], what: &str) {
         .unwrap_or_else(|| panic!("{what}: schema has no resolvable properties"));
     for f in fields {
         assert!(props.contains_key(*f), "{what}: field `{f}` not in schema");
+    }
+}
+
+#[test]
+fn openapi_sha256_matches_generated_runtime_ops() {
+    let bytes = match std::fs::read(ARTIFACT) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("skipping runtime contract test: {ARTIFACT}: {e}");
+            return;
+        }
+    };
+    let digest = Sha256::digest(&bytes);
+    let mut actual = String::with_capacity(digest.len() * 2);
+    for b in digest {
+        let _ = write!(actual, "{b:02x}");
+    }
+    assert_eq!(
+        actual,
+        runtime_ops::OPENAPI_SHA256,
+        "runtime_ops.rs drifted from openapi.v2.json; re-run `python3 scripts/gen_runtime_ops.py`"
+    );
+
+    let doc: Value = serde_json::from_slice(&bytes).expect("openapi.v2.json is valid JSON");
+    for op in runtime_ops::RUNTIME_OPERATIONS {
+        let actual_id = doc["paths"][op.path][op.method.to_lowercase()]["operationId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{} {} missing operationId", op.method, op.path));
+        assert_eq!(
+            actual_id, op.id,
+            "{} {} operationId drifted",
+            op.method, op.path
+        );
     }
 }
 

@@ -12,6 +12,7 @@ pub mod client;
 pub mod error;
 pub mod frontier;
 pub mod library_http;
+pub mod runtime_ops;
 pub mod runtime_proxy;
 pub mod server;
 pub mod tools;
