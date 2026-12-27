@@ -65,11 +65,14 @@ impl RuntimeLibraryClient {
         base_url: impl Into<String>,
         token: Option<String>,
     ) -> Result<Self, LibraryPortError> {
-        let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(60))
-            .connect_timeout(Duration::from_secs(5))
-            .build()
-            .map_err(|e| LibraryPortError::unavailable(format!("http client init failed: {e}")))?;
+        let http = tantra_agent_llm::egress::http_client_builder(
+            &tantra_core::EgressConfig::default(),
+            Some(Duration::from_secs(60)),
+        )
+        .map_err(|e| LibraryPortError::unavailable(format!("http client init failed: {e}")))?
+        .connect_timeout(Duration::from_secs(5))
+        .build()
+        .map_err(|e| LibraryPortError::unavailable(format!("http client init failed: {e}")))?;
         Ok(Self {
             http,
             base_url: base_url.into().trim_end_matches('/').to_string(),

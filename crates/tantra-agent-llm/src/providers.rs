@@ -445,7 +445,9 @@ impl ConfigCatalog {
                 None => None,
             };
             let timeout = Duration::from_millis(p.options.timeout.unwrap_or(120_000));
-            let http = reqwest::Client::new();
+            let http =
+                crate::egress::build_http_client(&tantra_core::EgressConfig::default(), None)
+                    .expect("default egress config must build");
             for (mkey, m) in &p.models {
                 let upstream = m.id.clone().unwrap_or_else(|| mkey.clone());
                 let context = m.limit.as_ref().and_then(|l| l.context);

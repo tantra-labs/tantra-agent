@@ -149,7 +149,8 @@ impl OpenAiCompatibleProvider {
             base_url: base_url.into(),
             api_key: api_key.map(SecretString::new),
             model: model.into(),
-            http: Client::new(),
+            http: crate::egress::build_http_client(&tantra_core::EgressConfig::default(), None)
+                .expect("default egress config must build"),
             free_tier: FreeTierPolicy::default(),
             timeout: Duration::from_secs(120),
             structured_output: false,

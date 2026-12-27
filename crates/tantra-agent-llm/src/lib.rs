@@ -24,11 +24,13 @@ use tantra_agent_core::ToolSpec;
 pub use tantra_core::Decision;
 
 pub mod catalog;
+pub mod egress;
 pub mod openai_compat;
 pub mod providers;
 pub mod resilience;
 
 pub use catalog::{CatalogError, ModelCatalog, ModelInfo, StaticCatalog};
+pub use egress::build_http_client;
 pub use openai_compat::{FreeTierPolicy, OpenAiCompatibleProvider, is_free_tier_model};
 pub use providers::{
     ConfigCatalog, ConfigError, LoadedConfig, RuntimeBlock, RuntimeEndpoint, TantraConfig,

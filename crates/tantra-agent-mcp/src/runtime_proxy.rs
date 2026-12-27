@@ -83,11 +83,15 @@ impl RuntimeMcpProxy {
                 "runtime URL must not embed credentials".to_string(),
             ));
         }
-        let http = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(5))
-            .build()
-            .map_err(|e| ProxyError::Client(e.to_string()))?;
+        let http = tantra_agent_llm::egress::http_client_builder(
+            &tantra_core::EgressConfig::default(),
+            None,
+        )
+        .map_err(|e| ProxyError::Client(e.to_string()))?
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(5))
+        .build()
+        .map_err(|e| ProxyError::Client(e.to_string()))?;
         let token = token
             .map(|t| t.trim().to_string())
             .filter(|t| !t.is_empty());
