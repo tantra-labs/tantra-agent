@@ -9,12 +9,12 @@ Per workspace rule `.agents/rules/gap-tracking.md`:
 
 | # | Title | Area |
 |---|-------|------|
-| [0029](0029-calendar-reader-adapter-and-dossier-display-fields.md) | Dossier producers leave the display fields empty | dossier producers |
 
 ## Closed Gaps
 
 | # | Title | Closed In |
 |---|---|-----------|
+| 0029 | Dossier display fields populated and rendered | Closed 2026-12-27 (root plan 0027 step 33): populated `instrument_weights_before`/`after`, `lot_size`/`lot_cost`/`span_margin`/`exposure_margin`, and `cash_flow.{path, twrr, benchmark_xirr}` in golden dossiers + `research_workflow_replay` assertions; verified rendering in `tantra-ui-web` (`research-dossier.ts` + dossier cards). |
 | 0021 | Wire `TraderLoop` actor with `DecisionAuditWriter` in `tantra-runtime` | Closed 2026-12-26 (root plan 0027 step 21): `tantra-runtime` wired `TraderLoopActor` (`trader_loop.rs`) with `SqliteDecisionAuditStore` on `TANTRA_DECISION_AUDIT_DB`, live `QuoteReader` `Price` and `RiskEngine` `PriceBand` via `TraderLoop::run_with_context`, and attached `DecisionAuditReader` to `McpServer` for `explain_decision`; verified in `tantra-runtime-server` `step21_agent_mcp_wiring_tests`. |
 | 0025 | Wire `tantra.jsonc` specialist registry and `CoordinationMode` in `tantra-runtime` | Closed 2026-12-26 (root plan 0027 step 21): `tantra-runtime` wired `specialists.rs` (`load_specialists_from_paths`, `CoordinationConfig`, `SpecialistRegistry`, `apply_specialists`) into `ChatRuntime` / ACP for both `Delegate` (`DelegateTool`) and `Inline` (`apply_inline_coordination`) per-model routing; verified in `tantra-runtime-server` `step21_agent_mcp_wiring_tests`. |
 | 0019 | Unclocked `JobSpec::new` | 2026-12-25: `a1a9484` removed it; only tests called it (the runtime and ui callers use the runtime's own `JobSpec`) |

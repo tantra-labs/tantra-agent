@@ -54,6 +54,52 @@
         "sector": "Healthcare",
         "weight": "0.25"
       }
+    ],
+    "instrument_weights_before": [
+      {
+        "instrument": {
+          "exchange": "NSE",
+          "symbol": "TCS"
+        },
+        "weight": "0.6"
+      },
+      {
+        "instrument": {
+          "exchange": "NSE",
+          "symbol": "HDFCBANK"
+        },
+        "weight": "0.2"
+      },
+      {
+        "instrument": {
+          "exchange": "NSE",
+          "symbol": "SUNPHARMA"
+        },
+        "weight": "0.2"
+      }
+    ],
+    "instrument_weights_after": [
+      {
+        "instrument": {
+          "exchange": "NSE",
+          "symbol": "TCS"
+        },
+        "weight": "0.45"
+      },
+      {
+        "instrument": {
+          "exchange": "NSE",
+          "symbol": "HDFCBANK"
+        },
+        "weight": "0.3"
+      },
+      {
+        "instrument": {
+          "exchange": "NSE",
+          "symbol": "SUNPHARMA"
+        },
+        "weight": "0.25"
+      }
     ]
   },
   "cash_flow": {
@@ -76,6 +122,75 @@
     "total_contributed": {
       "amount": "240000",
       "currency": "Inr"
-    }
+    },
+    "path": [
+      {
+        "date_ist": "2026-12-05",
+        "contributed": {
+          "amount": "10000",
+          "currency": "Inr"
+        },
+        "value_p10": {
+          "amount": "9900",
+          "currency": "Inr"
+        },
+        "value_p50": {
+          "amount": "10000",
+          "currency": "Inr"
+        },
+        "value_p90": {
+          "amount": "10100",
+          "currency": "Inr"
+        },
+        "residual_cash": {
+          "amount": "50",
+          "currency": "Inr"
+        },
+        "sleeve_weights": [
+          {
+            "instrument": {
+              "exchange": "NSE",
+              "symbol": "TCS"
+            },
+            "weight": "0.45"
+          },
+          {
+            "instrument": {
+              "exchange": "NSE",
+              "symbol": "HDFCBANK"
+            },
+            "weight": "0.3"
+          },
+          {
+            "instrument": {
+              "exchange": "NSE",
+              "symbol": "SUNPHARMA"
+            },
+            "weight": "0.25"
+          }
+        ]
+      },
+      {
+        "date_ist": "2027-01-05",
+        "contributed": {
+          "amount": "20000",
+          "currency": "Inr"
+        },
+        "value_p10": {
+          "amount": "19750",
+          "currency": "Inr"
+        },
+        "value_p50": {
+          "amount": "20100",
+          "currency": "Inr"
+        },
+        "value_p90": {
+          "amount": "20450",
+          "currency": "Inr"
+        }
+      }
+    ],
+    "twrr": "0.12",
+    "benchmark_xirr": "0.1"
   }
 }

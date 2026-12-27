@@ -27,9 +27,11 @@ pub use fund::{FundHolding, FundReader, MutualFundMeta};
 pub use fundamental::{FinancialStatement, FundamentalRatios, FundamentalReader};
 pub use ipo::{IpoIssue, IpoReader, IpoSubscription};
 pub use market::{
-    BlockDeal, CorporateAction, DeliveryBar, InstitutionalFlow, InstrumentSearchResult,
-    MacroSeries, MarketBar, MarketDepth, MarketDepthLevel, MarketHistory, MarketIndicators,
-    MarketQuote, MarketReader, OiBuildupSnapshot, OptionContract, OptionsChain,
+    BlockDeal, CorporateAction, DeliveryBar, FuturesBuildupCycleSnapshot, FuturesBuildupSession,
+    InstitutionalFlow, InstrumentSearchResult, MacroSeries, MarketBar, MarketDepth,
+    MarketDepthLevel, MarketHistory, MarketIndicators, MarketQuote, MarketReader,
+    OiBuildupSnapshot, OptionContract, OptionsChain, OptionsOiTimeseriesPoint,
+    OptionsOiTimeseriesSnapshot,
 };
 pub use portfolio::{AccountSummary, DateRange, OrderFilter, PortfolioReader};
 pub use snapshot::{SnapshotData, SnapshotNeeds, SnapshotSource};

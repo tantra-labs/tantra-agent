@@ -26,6 +26,45 @@
     "effective_n_before": "2",
     "effective_n_after": "3.3",
     "max_single_weight_before": "0.6",
-    "max_single_weight_after": "0.4"
+    "max_single_weight_after": "0.4",
+    "instrument_weights_before": [
+      {
+        "instrument": {
+          "exchange": "NSE",
+          "symbol": "TCS"
+        },
+        "weight": "0.6"
+      },
+      {
+        "instrument": {
+          "exchange": "NSE",
+          "symbol": "INFY"
+        },
+        "weight": "0.4"
+      }
+    ],
+    "instrument_weights_after": [
+      {
+        "instrument": {
+          "exchange": "NSE",
+          "symbol": "TCS"
+        },
+        "weight": "0.4"
+      },
+      {
+        "instrument": {
+          "exchange": "NSE",
+          "symbol": "INFY"
+        },
+        "weight": "0.35"
+      },
+      {
+        "instrument": {
+          "exchange": "NSE",
+          "symbol": "RELIANCE"
+        },
+        "weight": "0.25"
+      }
+    ]
   }
 }

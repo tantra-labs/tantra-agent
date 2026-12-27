@@ -12,9 +12,10 @@ use crate::fundamental::{FinancialStatementsTool, FundamentalsTool};
 use crate::ipo::{IpoCalendarTool, IpoSubscriptionTool};
 use crate::lift::{lift_regime, lift_risk, lift_screener};
 use crate::market::{
-    BlockDealsTool, CorporateActionsTool, DeliveryAnalysisTool, InstitutionalFlowsTool,
-    LevelMapTool, MacroSeriesTool, MarketDepthTool, MarketHistoryTool, MarketIndicatorsTool,
-    MarketQuoteTool, MarketSearchTool, OiBuildupTool, OiWallsTool, OptionsChainTool,
+    BlockDealsTool, CorporateActionsTool, DeliveryAnalysisTool, FuturesBuildupCycleTool,
+    InstitutionalFlowsTool, LevelMapTool, MacroSeriesTool, MarketDepthTool, MarketHistoryTool,
+    MarketIndicatorsTool, MarketQuoteTool, MarketSearchTool, OiBuildupTool, OiWallsTool,
+    OptionsChainTool, OptionsOiTimeseriesTool,
 };
 use crate::portfolio::{
     OrdersViewTool, PnlViewTool, PortfolioViewTool, PositionsViewTool, TaxLotsViewTool,
@@ -37,7 +38,7 @@ use crate::strategy_manage::StrategyManageTool;
 use crate::tax::TaxReportTool;
 use crate::trade_intent::ProposeTradeTool;
 
-/// Bundle of all 36 read-only conversational tools (§6.5) with default `study: None`.
+/// Bundle of all 38 read-only conversational tools (§6.5) with default `study: None`.
 ///
 /// Use [`create_read_only_tools_with_studies`] to inject a runtime [`StudyReader`].
 #[allow(clippy::too_many_arguments)]
@@ -66,7 +67,7 @@ pub fn create_read_only_tools(
     )
 }
 
-/// Bundle of all 36 Phase B + Experimental-Analysis read-only conversational tools (§6.5).
+/// Bundle of all 38 Phase B + Experimental-Analysis read-only conversational tools (§6.5).
 ///
 /// The port set grows one `Arc<dyn ...>` reader per tool category; the flat signature
 /// deliberately mirrors `register_read_only_tools_with_studies` and is allowed past clippy's
@@ -85,7 +86,7 @@ pub fn create_read_only_tools_with_studies(
     study: Option<Arc<dyn StudyReader>>,
 ) -> Vec<Arc<dyn ChatTool>> {
     vec![
-        // 1. Market tools (10)
+        // 1. Market tools (12)
         Arc::new(MarketQuoteTool::new(Arc::clone(&market))),
         Arc::new(MarketHistoryTool::new(Arc::clone(&market))),
         Arc::new(MarketIndicatorsTool::new(Arc::clone(&market))),
@@ -96,6 +97,8 @@ pub fn create_read_only_tools_with_studies(
         Arc::new(CorporateActionsTool::new(Arc::clone(&market))),
         Arc::new(LevelMapTool::new(Arc::clone(&market))),
         Arc::new(OiWallsTool::new(Arc::clone(&market))),
+        Arc::new(OptionsOiTimeseriesTool::new(Arc::clone(&market))),
+        Arc::new(FuturesBuildupCycleTool::new(Arc::clone(&market))),
         // 2. Portfolio tools (5)
         Arc::new(PortfolioViewTool::new(
             Arc::clone(&portfolio),
@@ -143,7 +146,7 @@ pub fn create_read_only_tools_with_studies(
     ]
 }
 
-/// Register all 36 read-only chat tools into a registry (§6.5) with default `study: None`.
+/// Register all 38 read-only chat tools into a registry (§6.5) with default `study: None`.
 #[allow(clippy::too_many_arguments)]
 pub fn register_read_only_tools(
     registry: &mut ToolRegistry,
@@ -172,7 +175,7 @@ pub fn register_read_only_tools(
     );
 }
 
-/// Register all 36 read-only chat tools into a registry with an optional [`StudyReader`].
+/// Register all 38 read-only chat tools into a registry with an optional [`StudyReader`].
 #[allow(clippy::too_many_arguments)]
 pub fn register_read_only_tools_with_studies(
     registry: &mut ToolRegistry,

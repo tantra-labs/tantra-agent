@@ -267,6 +267,64 @@ pub struct OiWallsSnapshot {
     pub as_of: DateTime<Utc>,
 }
 
+/// One timestamped point in an intraday options OI & straddle timeseries.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OptionsOiTimeseriesPoint {
+    /// Observation timestamp.
+    pub timestamp: DateTime<Utc>,
+    /// Aggregate put open interest.
+    pub pe_oi: Decimal,
+    /// Aggregate call open interest.
+    pub ce_oi: Decimal,
+    /// Net OI difference (`pe_oi - ce_oi`).
+    pub oi_diff: Decimal,
+    /// Put-call ratio (`pe_oi / ce_oi`), when defined.
+    pub pcr: Option<Decimal>,
+    /// At-the-money straddle premium, when available.
+    pub atm_straddle: Option<Decimal>,
+}
+
+/// Intraday options open-interest timeseries snapshot for an underlying.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OptionsOiTimeseriesSnapshot {
+    /// Underlying symbol (e.g. "NIFTY").
+    pub underlying: String,
+    /// Contract expiry date, when scoped to a single expiry.
+    pub expiry: Option<NaiveDate>,
+    /// Session trade date, when scoped to a single day.
+    pub as_of: Option<NaiveDate>,
+    /// Chronological OI timeseries points.
+    pub points: Vec<OptionsOiTimeseriesPoint>,
+}
+
+/// One trading session's futures buildup regime and carry metrics.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FuturesBuildupSession {
+    /// Trading session date.
+    pub trade_date: NaiveDate,
+    /// Buildup regime classification (e.g. "long_buildup", "short_buildup", "short_covering", "long_unwinding").
+    pub regime: String,
+    /// Futures-spot basis, when spot is available.
+    pub basis: Option<Decimal>,
+    /// Annualized cost-of-carry percentage, when available.
+    pub annualized_carry_pct: Option<Decimal>,
+    /// End-of-session open interest.
+    pub oi: Decimal,
+    /// Session-over-session open-interest change.
+    pub oi_change: Decimal,
+    /// Session-over-session price change percentage, when available.
+    pub price_change_pct: Option<Decimal>,
+}
+
+/// Multi-session futures buildup cycle snapshot for an underlying.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FuturesBuildupCycleSnapshot {
+    /// Underlying symbol (e.g. "NIFTY").
+    pub underlying: String,
+    /// Session buildup records ordered chronologically.
+    pub sessions: Vec<FuturesBuildupSession>,
+}
+
 /// Read-only market data port (§6.4).
 ///
 /// Implemented by runtime application layer over market feeds and history stores.
@@ -418,4 +476,28 @@ pub trait MarketReader: Send + Sync + 'static {
         instrument: &InstrumentId,
         expiry: Option<NaiveDate>,
     ) -> Result<OiWallsSnapshot, PortError>;
+
+    /// Fetch intraday options OI, PCR, and ATM straddle timeseries for an underlying.
+    async fn options_oi_timeseries(
+        &self,
+        _underlying: &str,
+        _expiry: Option<NaiveDate>,
+        _as_of: Option<NaiveDate>,
+        _limit: Option<usize>,
+    ) -> Result<OptionsOiTimeseriesSnapshot, PortError> {
+        Err(PortError::unavailable(
+            "options_oi_timeseries reader not configured",
+        ))
+    }
+
+    /// Fetch multi-session futures buildup cycle regimes, basis, and carry for an underlying.
+    async fn futures_buildup_cycle(
+        &self,
+        _underlying: &str,
+        _sessions: Option<usize>,
+    ) -> Result<FuturesBuildupCycleSnapshot, PortError> {
+        Err(PortError::unavailable(
+            "futures_buildup_cycle reader not configured",
+        ))
+    }
 }

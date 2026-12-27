@@ -1391,3 +1391,195 @@ impl ChatTool for OiWallsTool {
         ))
     }
 }
+
+// ——————————————————————————————————————————————————————————————————————————
+// 15. options_oi_timeseries
+// ——————————————————————————————————————————————————————————————————————————
+
+/// Input arguments for `options_oi_timeseries`.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OptionsOiTimeseriesInput {
+    /// Underlying symbol (e.g. "NIFTY", "BANKNIFTY", "NSE:RELIANCE").
+    pub underlying: String,
+    /// Optional contract expiry date (`YYYY-MM-DD`). Defaults to nearest expiry.
+    pub expiry: Option<String>,
+    /// Optional trade date (`YYYY-MM-DD`). Defaults to latest session.
+    pub as_of: Option<String>,
+    /// Maximum number of timeseries points to return (capped at 500).
+    pub limit: Option<usize>,
+}
+
+/// Chat tool returning intraday options OI, PCR, and ATM straddle timeseries for an underlying.
+pub struct OptionsOiTimeseriesTool {
+    reader: Arc<dyn MarketReader>,
+    spec: ToolSpec,
+}
+
+impl OptionsOiTimeseriesTool {
+    /// Create new options OI timeseries tool.
+    pub fn new(reader: Arc<dyn MarketReader>) -> Self {
+        let schema = schemars::schema_for!(OptionsOiTimeseriesInput);
+        let spec = ToolSpec::new(
+            "options_oi_timeseries",
+            "Fetch intraday options open-interest timeseries (PE OI, CE OI, OI diff, PCR, ATM straddle) for an underlying.",
+            serde_json::to_value(schema).unwrap_or_default(),
+        );
+        Self { reader, spec }
+    }
+}
+
+#[async_trait]
+impl ChatTool for OptionsOiTimeseriesTool {
+    fn spec(&self) -> &ToolSpec {
+        &self.spec
+    }
+
+    fn traits(&self) -> ToolTraits {
+        ToolTraits::new(ToolRisk::ReadOnly)
+    }
+
+    fn plan(&self, input: &Value, _ctx: &PlanContext<'_>) -> Result<ToolPlan, ToolError> {
+        let inst = input
+            .get("underlying")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        Ok(ToolPlan::new(format!(
+            "Fetch intraday options OI timeseries for `{inst}`"
+        )))
+    }
+
+    async fn execute(&self, input: Value, _ctx: ToolContext) -> Result<ToolOutput, ToolError> {
+        let args: OptionsOiTimeseriesInput =
+            serde_json::from_value(input).map_err(|e| ToolError::InvalidArguments {
+                tool: "options_oi_timeseries".to_string(),
+                message: format!("schema validation failure: {e}"),
+            })?;
+
+        let underlying = args.underlying.trim();
+        if underlying.is_empty() {
+            return Err(ToolError::InvalidArguments {
+                tool: "options_oi_timeseries".to_string(),
+                message: "underlying symbol cannot be empty".to_string(),
+            });
+        }
+
+        let expiry = match args.expiry {
+            Some(e) => parse_naive_date_opt(&e)?,
+            None => None,
+        };
+        let as_of = match args.as_of {
+            Some(d) => parse_naive_date_opt(&d)?,
+            None => None,
+        };
+        let capped_limit = Some(args.limit.unwrap_or(MAX_BARS_LIMIT).min(MAX_BARS_LIMIT));
+
+        let mut snapshot = self
+            .reader
+            .options_oi_timeseries(underlying, expiry, as_of, capped_limit)
+            .await
+            .map_err(|e| e.into_tool_error("options_oi_timeseries"))?;
+
+        if snapshot.points.len() > MAX_BARS_LIMIT {
+            snapshot.points.truncate(MAX_BARS_LIMIT);
+        }
+
+        let count = snapshot.points.len();
+        Ok(ToolOutput::ok(
+            "options_oi_timeseries",
+            serde_json::json!({
+                "underlying": snapshot.underlying,
+                "expiry": snapshot.expiry,
+                "as_of": snapshot.as_of,
+                "points": snapshot.points,
+                "count": count,
+            }),
+        ))
+    }
+}
+
+// ——————————————————————————————————————————————————————————————————————————
+// 16. futures_buildup_cycle
+// ——————————————————————————————————————————————————————————————————————————
+
+/// Input arguments for `futures_buildup_cycle`.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FuturesBuildupCycleInput {
+    /// Underlying symbol (e.g. "NIFTY", "BANKNIFTY", "NSE:RELIANCE").
+    pub underlying: String,
+    /// Number of recent trading sessions to include.
+    pub sessions: Option<usize>,
+}
+
+/// Chat tool returning multi-session futures buildup cycle regimes, basis, and carry.
+pub struct FuturesBuildupCycleTool {
+    reader: Arc<dyn MarketReader>,
+    spec: ToolSpec,
+}
+
+impl FuturesBuildupCycleTool {
+    /// Create new futures buildup cycle tool.
+    pub fn new(reader: Arc<dyn MarketReader>) -> Self {
+        let schema = schemars::schema_for!(FuturesBuildupCycleInput);
+        let spec = ToolSpec::new(
+            "futures_buildup_cycle",
+            "Fetch multi-session futures buildup cycle regimes, basis, annualized carry, and OI changes for an underlying.",
+            serde_json::to_value(schema).unwrap_or_default(),
+        );
+        Self { reader, spec }
+    }
+}
+
+#[async_trait]
+impl ChatTool for FuturesBuildupCycleTool {
+    fn spec(&self) -> &ToolSpec {
+        &self.spec
+    }
+
+    fn traits(&self) -> ToolTraits {
+        ToolTraits::new(ToolRisk::ReadOnly)
+    }
+
+    fn plan(&self, input: &Value, _ctx: &PlanContext<'_>) -> Result<ToolPlan, ToolError> {
+        let inst = input
+            .get("underlying")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        Ok(ToolPlan::new(format!(
+            "Fetch futures buildup cycle for `{inst}`"
+        )))
+    }
+
+    async fn execute(&self, input: Value, _ctx: ToolContext) -> Result<ToolOutput, ToolError> {
+        let args: FuturesBuildupCycleInput =
+            serde_json::from_value(input).map_err(|e| ToolError::InvalidArguments {
+                tool: "futures_buildup_cycle".to_string(),
+                message: format!("schema validation failure: {e}"),
+            })?;
+
+        let underlying = args.underlying.trim();
+        if underlying.is_empty() {
+            return Err(ToolError::InvalidArguments {
+                tool: "futures_buildup_cycle".to_string(),
+                message: "underlying symbol cannot be empty".to_string(),
+            });
+        }
+
+        let snapshot = self
+            .reader
+            .futures_buildup_cycle(underlying, args.sessions)
+            .await
+            .map_err(|e| e.into_tool_error("futures_buildup_cycle"))?;
+
+        let count = snapshot.sessions.len();
+        Ok(ToolOutput::ok(
+            "futures_buildup_cycle",
+            serde_json::json!({
+                "underlying": snapshot.underlying,
+                "sessions": snapshot.sessions,
+                "count": count,
+            }),
+        ))
+    }
+}

@@ -15,6 +15,7 @@ use tantra_agent_chat_tools::calc::{
 use tantra_agent_chat_tools::catalog::{
     register_read_only_tools, register_read_only_tools_with_studies,
 };
+use tantra_agent_chat_tools::market::{FuturesBuildupCycleTool, OptionsOiTimeseriesTool};
 use tantra_agent_chat_tools::ports::alert::{AlertReader, AlertStatus, AlertWriter, PriceAlert};
 use tantra_agent_chat_tools::ports::calendar::{
     CalendarReader, EconomicCalendarQuery, EconomicEvent,
@@ -27,10 +28,11 @@ use tantra_agent_chat_tools::ports::fundamental::{
 };
 use tantra_agent_chat_tools::ports::ipo::{IpoIssue, IpoReader, IpoSubscription};
 use tantra_agent_chat_tools::ports::market::{
-    BlockDeal, CorporateAction, DeliveryBar, InstitutionalFlow, InstrumentSearchResult,
-    MacroSeries, MarketBar, MarketDepth, MarketDepthLevel, MarketHistory, MarketIndicators,
-    MarketQuote, MarketReader, OiBuildupSnapshot, OiWall, OiWallsSnapshot, OptionContract,
-    OptionsChain,
+    BlockDeal, CorporateAction, DeliveryBar, FuturesBuildupCycleSnapshot, FuturesBuildupSession,
+    InstitutionalFlow, InstrumentSearchResult, MacroSeries, MarketBar, MarketDepth,
+    MarketDepthLevel, MarketHistory, MarketIndicators, MarketQuote, MarketReader,
+    OiBuildupSnapshot, OiWall, OiWallsSnapshot, OptionContract, OptionsChain,
+    OptionsOiTimeseriesPoint, OptionsOiTimeseriesSnapshot,
 };
 use tantra_agent_chat_tools::ports::portfolio::{
     AccountSummary, DateRange, OrderFilter, PortfolioReader,
@@ -447,6 +449,86 @@ impl MarketReader for MockMarketReader {
             }],
             local_pcr: dec!(0.78),
             as_of: Utc::now(),
+        })
+    }
+
+    async fn options_oi_timeseries(
+        &self,
+        underlying: &str,
+        expiry: Option<NaiveDate>,
+        as_of: Option<NaiveDate>,
+        limit: Option<usize>,
+    ) -> Result<OptionsOiTimeseriesSnapshot, PortError> {
+        if self.fail_quotes {
+            return Err(PortError::unavailable(
+                "options_oi_timeseries reader not configured",
+            ));
+        }
+        let mut points = vec![
+            OptionsOiTimeseriesPoint {
+                timestamp: Utc::now() - chrono::Duration::minutes(15),
+                pe_oi: dec!(1200000),
+                ce_oi: dec!(1000000),
+                oi_diff: dec!(200000),
+                pcr: Some(dec!(1.20)),
+                atm_straddle: Some(dec!(245.50)),
+            },
+            OptionsOiTimeseriesPoint {
+                timestamp: Utc::now(),
+                pe_oi: dec!(1250000),
+                ce_oi: dec!(1010000),
+                oi_diff: dec!(240000),
+                pcr: Some(dec!(1.24)),
+                atm_straddle: Some(dec!(242.00)),
+            },
+        ];
+        if let Some(l) = limit {
+            points.truncate(l);
+        }
+        Ok(OptionsOiTimeseriesSnapshot {
+            underlying: underlying.to_string(),
+            expiry,
+            as_of,
+            points,
+        })
+    }
+
+    async fn futures_buildup_cycle(
+        &self,
+        underlying: &str,
+        sessions: Option<usize>,
+    ) -> Result<FuturesBuildupCycleSnapshot, PortError> {
+        if self.fail_quotes {
+            return Err(PortError::unavailable(
+                "futures_buildup_cycle reader not configured",
+            ));
+        }
+        let mut rows = vec![
+            FuturesBuildupSession {
+                trade_date: NaiveDate::from_ymd_opt(2026, 12, 24).unwrap(),
+                regime: "long_buildup".to_string(),
+                basis: Some(dec!(42.5)),
+                annualized_carry_pct: Some(dec!(6.45)),
+                oi: dec!(14500000),
+                oi_change: dec!(350000),
+                price_change_pct: Some(dec!(0.85)),
+            },
+            FuturesBuildupSession {
+                trade_date: NaiveDate::from_ymd_opt(2026, 12, 26).unwrap(),
+                regime: "short_covering".to_string(),
+                basis: Some(dec!(45.0)),
+                annualized_carry_pct: Some(dec!(6.80)),
+                oi: dec!(14200000),
+                oi_change: dec!(-300000),
+                price_change_pct: Some(dec!(0.40)),
+            },
+        ];
+        if let Some(s) = sessions {
+            rows.truncate(s);
+        }
+        Ok(FuturesBuildupCycleSnapshot {
+            underlying: underlying.to_string(),
+            sessions: rows,
         })
     }
 }
@@ -2140,7 +2222,7 @@ async fn test_total_read_only_catalogue_count() {
         None,
     );
     let specs = registry.specs();
-    assert_eq!(specs.len(), 36);
+    assert_eq!(specs.len(), 38);
 
     for spec in &specs {
         let tool = registry.get(&spec.name).unwrap();
@@ -3798,4 +3880,84 @@ async fn portfolio_tools_fail_closed_when_scoping_fails() {
         .execute(serde_json::json!({}), tool_context_for(None))
         .await;
     assert!(res.is_err());
+}
+
+#[tokio::test]
+async fn test_options_oi_timeseries_and_futures_buildup_cycle_tools() {
+    let ok_reader: Arc<dyn MarketReader> = Arc::new(MockMarketReader { fail_quotes: false });
+    let oi_tool = OptionsOiTimeseriesTool::new(Arc::clone(&ok_reader));
+    assert_eq!(oi_tool.spec().name, "options_oi_timeseries");
+    assert_eq!(oi_tool.traits().risk, ToolRisk::ReadOnly);
+
+    let out = oi_tool
+        .execute(
+            serde_json::json!({
+                "underlying": "NIFTY",
+                "expiry": "2026-12-31",
+                "as_of": "2026-12-26",
+                "limit": 1
+            }),
+            tool_context_for(None),
+        )
+        .await
+        .unwrap();
+    assert!(out.ok);
+    assert_eq!(out.payload["underlying"], "NIFTY");
+    assert_eq!(out.payload["expiry"], "2026-12-31");
+    assert_eq!(out.payload["as_of"], "2026-12-26");
+    assert_eq!(out.payload["count"], 1);
+    assert_eq!(out.payload["points"][0]["pe_oi"], "1200000");
+
+    let fut_tool = FuturesBuildupCycleTool::new(ok_reader);
+    assert_eq!(fut_tool.spec().name, "futures_buildup_cycle");
+    assert_eq!(fut_tool.traits().risk, ToolRisk::ReadOnly);
+
+    let out = fut_tool
+        .execute(
+            serde_json::json!({
+                "underlying": "NIFTY",
+                "sessions": 2
+            }),
+            tool_context_for(None),
+        )
+        .await
+        .unwrap();
+    assert!(out.ok);
+    assert_eq!(out.payload["underlying"], "NIFTY");
+    assert_eq!(out.payload["count"], 2);
+    assert_eq!(out.payload["sessions"][0]["regime"], "long_buildup");
+
+    // Unavailable port fails closed
+    let fail_reader: Arc<dyn MarketReader> = Arc::new(MockMarketReader { fail_quotes: true });
+    let fail_oi = OptionsOiTimeseriesTool::new(Arc::clone(&fail_reader));
+    assert!(
+        fail_oi
+            .execute(
+                serde_json::json!({"underlying": "NIFTY"}),
+                tool_context_for(None)
+            )
+            .await
+            .is_err()
+    );
+    let fail_fut = FuturesBuildupCycleTool::new(fail_reader);
+    assert!(
+        fail_fut
+            .execute(
+                serde_json::json!({"underlying": "NIFTY"}),
+                tool_context_for(None)
+            )
+            .await
+            .is_err()
+    );
+
+    // Empty underlying fails validation
+    assert!(
+        oi_tool
+            .execute(
+                serde_json::json!({"underlying": "  "}),
+                tool_context_for(None)
+            )
+            .await
+            .is_err()
+    );
 }

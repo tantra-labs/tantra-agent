@@ -533,13 +533,36 @@ async fn golden_dossiers_parse_and_replay_matches() {
             assert!(published.candidates().is_empty(), "{}", case.name);
             assert!(!published.is_actionable(), "{}", case.name);
         }
+        if case.name == "uc1_capital_deployment" {
+            let pi = published.portfolio_impact().expect("portfolio impact");
+            assert_eq!(pi.instrument_weights_before().len(), 2);
+            assert_eq!(pi.instrument_weights_after().len(), 3);
+        }
+        if case.name == "uc2_options_accepted" {
+            let check = published.options_check().expect("options check");
+            assert_eq!(check.lot_size(), Some(25));
+            assert_eq!(
+                check.lot_cost().map(|m| m.amount()),
+                Some(Decimal::from(5000))
+            );
+            assert_eq!(check.span_margin().map(|m| m.amount()), Some(Decimal::ZERO));
+            assert_eq!(
+                check.exposure_margin().map(|m| m.amount()),
+                Some(Decimal::ZERO)
+            );
+        }
         if case.name == "uc3_sip_swing" {
             let pi = published.portfolio_impact().expect("portfolio impact");
             assert!(pi.hhi_after() < pi.hhi_before());
             assert!(pi.effective_n_after() > pi.effective_n_before());
             assert_eq!(pi.sector_weights_before()[0].weight, Decimal::new(6, 1));
+            assert_eq!(pi.instrument_weights_before().len(), 3);
+            assert_eq!(pi.instrument_weights_after().len(), 3);
             let cf = published.cash_flow().expect("cash flow");
             assert_eq!(cf.total_contributed().amount(), Decimal::from(240_000));
+            assert_eq!(cf.path().len(), 2);
+            assert_eq!(cf.twrr(), Some(Decimal::new(12, 2)));
+            assert_eq!(cf.benchmark_xirr(), Some(Decimal::new(1, 1)));
         }
     }
 }
