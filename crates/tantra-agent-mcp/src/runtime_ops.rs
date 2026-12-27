@@ -5,7 +5,7 @@
 //! Do not edit by hand.
 
 /// SHA-256 digest of the canonical `openapi.v2.json` specification.
-pub const OPENAPI_SHA256: &str = "8429d702fd6b33fff22fecb43f826e3b50bea1b7c49ae74661517ec11fc8b4c5";
+pub const OPENAPI_SHA256: &str = "8d22c9c53f083bd906420a2f8ef1dc86efac391c84427a06b8882d5a6c6b8caa";
 
 /// Descriptor for a single runtime HTTP operation consumed by `RuntimeLibraryClient`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
