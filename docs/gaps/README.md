@@ -8,7 +8,8 @@ Per workspace rule `.agents/rules/gap-tracking.md`:
 ## Open Gaps
 
 | # | Title | Area |
-|---|-------|------|
+|---|---|---|
+| [0030](0030-ai-strategy-builder-technicals-and-trial-tools.md) | AI Strategy Builder, bulk technicals snapshot, temp portfolio & trial scratchpad tools (root plan `0035`) | `tantra-agent-{core,chat-tools,mcp,chat}` |
 
 ## Closed Gaps
 
