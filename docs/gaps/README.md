@@ -10,6 +10,8 @@ Per workspace rule `.agents/rules/gap-tracking.md`:
 | # | Title | Area |
 |---|---|---|
 | [0030](0030-ai-strategy-builder-technicals-and-trial-tools.md) | AI Strategy Builder, bulk technicals snapshot, temp portfolio & trial scratchpad tools (root plan `0035`) | `tantra-agent-{core,chat-tools,mcp,chat}` |
+| [0031](0031-deferred-tool-catalog-reference-chaining-and-provenance.md) | Eager 30+ MCP/chat tool schema bloat, missing `prev:` server-side reference chaining, and un-provenanced tool payloads (plan `0023`, root plan `0037`) | `tantra-agent-{core,tools,chat-tools,chat,mcp}` |
+| [0032](0032-static-read-write-tool-split-mcp-kill-switch-and-proposals.md) | Mixed read/write tool schemas, missing MCP read-only/kill-switch guard & `retry_safe: false` flag, and partial `runtime_ops.rs` coverage (plan `0023`, root plan `0037`) | `tantra-agent-{tools,chat-tools,mcp,acp}` |
 
 ## Closed Gaps
 
