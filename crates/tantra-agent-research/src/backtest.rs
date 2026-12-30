@@ -144,6 +144,7 @@ impl IndianStatutoryCostCalculator {
             gst: Money::inr(gst_val),
             stamp_duty: Money::inr(stamp_val),
             sebi_charges: Money::inr(sebi_val),
+            dp_charges: Money::inr(Decimal::ZERO),
         }
     }
 }

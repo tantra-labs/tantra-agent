@@ -1266,6 +1266,7 @@ impl tantra_core::ports::FeeSchedulePort for FixedFees {
             gst: inr(dec!(1)),
             stamp_duty: inr(dec!(15)),
             sebi_charges: inr(dec!(1)),
+            dp_charges: inr(dec!(0)),
         })
     }
 }
