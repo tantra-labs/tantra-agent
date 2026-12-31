@@ -26,7 +26,51 @@ const DISCOVERY_TOOL_NAMES: &[&str] = &[
     "tantra_describe_tool",
     "tantra_read_result",
     "tantra_list_tools",
+    LOAD_TOOLS_NAME,
 ];
+
+/// Built-in multi-name schema loader tool (tantra-agent gap 0031, plan 0023).
+pub const LOAD_TOOLS_NAME: &str = "tantra_load_tools";
+/// Max names accepted by one `tantra_load_tools` call (tantra-agent gap 0031, plan 0023).
+pub const MAX_LOAD_TOOLS: usize = 16;
+
+/// Default pinned core tools for production Progressive disclosure (tantra-agent gap 0031, plan 0023).
+pub const DEFAULT_CORE_TOOLS: &[&str] = &[
+    "market_quote",
+    "market_history",
+    "market_indicators",
+    "market_search",
+    "market_depth",
+    "screener_scan",
+    "portfolio_view",
+    "positions_view",
+    "orders_view",
+    "pnl_view",
+    "news_search",
+    "research_calc",
+];
+
+/// Spec of the built-in `tantra_load_tools` tool (tantra-agent gap 0031, plan 0023).
+pub fn load_tools_spec() -> ToolSpec {
+    ToolSpec::new(
+        LOAD_TOOLS_NAME,
+        "Load full schemas for the named deferred tools so they can be called next round.",
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "names": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "minItems": 1,
+                    "maxItems": MAX_LOAD_TOOLS,
+                    "description": "Exact tool names from the Additional Available Tools list"
+                }
+            },
+            "required": ["names"],
+            "additionalProperties": false
+        }),
+    )
+}
 
 /// Progressive tool-schema exposure policy for a turn (gap 0024).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -42,6 +86,18 @@ pub enum ToolDisclosurePolicy {
         /// Additional pinned tool names whose schemas are always included up front.
         core_tools: Vec<String>,
     },
+}
+
+impl ToolDisclosurePolicy {
+    /// Production default: Progressive with [`DEFAULT_CORE_TOOLS`] (tantra-agent gap 0031, plan 0023).
+    pub fn progressive_default() -> Self {
+        Self::Progressive {
+            core_tools: DEFAULT_CORE_TOOLS
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect(),
+        }
+    }
 }
 
 /// Token budget derived from the active [`LlmProvider::context_window`].
@@ -438,6 +494,9 @@ pub fn build_progressive_tool_view(
 
     let mut active_specs = Vec::new();
     let mut inactive_lines = Vec::new();
+    if tools.get(LOAD_TOOLS_NAME).is_none() {
+        active_specs.push(load_tools_spec());
+    }
     for spec in all_specs {
         if visible_canonical.contains(&spec.name) {
             active_specs.push(spec);
@@ -449,7 +508,7 @@ pub fn build_progressive_tool_view(
                 .unwrap_or("")
                 .trim()
                 .chars()
-                .take(120)
+                .take(150)
                 .collect::<String>();
             inactive_lines.push(format!("- {}: {}", spec.name, one_line));
         }
@@ -459,7 +518,7 @@ pub fn build_progressive_tool_view(
         None
     } else {
         Some(format!(
-            "## Additional Available Tools\nCall `tantra_describe_tool` with `{{\"name\": \"<tool_name>\"}}` before invoking an unloaded tool:\n{}",
+            "## Additional Available Tools\nCall `tantra_load_tools` with `{{\"names\": [\"<tool_name>\", ...]}}` (up to 16) before invoking an unloaded tool:\n{}",
             inactive_lines.join("\n")
         ))
     };

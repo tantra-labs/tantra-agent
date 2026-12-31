@@ -701,6 +701,44 @@ pub async fn run_turn(
                     let call_id = CallId::new(call.id.clone());
                     let tool_name = call.name.clone();
 
+                    // Built-in `tantra_load_tools` (tantra-agent gap 0031, plan 0023): handled
+                    // in-process under Progressive when no registered tool owns the name.
+                    if tool_name == crate::context::LOAD_TOOLS_NAME
+                        && tools.get(&tool_name).is_none()
+                        && matches!(config.disclosure, ToolDisclosurePolicy::Progressive { .. })
+                    {
+                        let started = std::time::Instant::now();
+                        let (payload, is_error) = builtin_load_tools(
+                            &call.arguments,
+                            tools,
+                            &evidence,
+                            &mut active_tools,
+                        );
+                        let outcome = if is_error {
+                            ToolOutcome::Error(payload.to_string())
+                        } else {
+                            ToolOutcome::Success
+                        };
+                        let _ = event_tx
+                            .send(SessionEvent::ToolFinished {
+                                turn: turn_id,
+                                call_id: call_id.clone(),
+                                name: tool_name.clone(),
+                                outcome,
+                                elapsed_ms: started.elapsed().as_millis() as u64,
+                                display: None,
+                                blocks: Vec::new(),
+                                raw_output: Some(payload.clone()),
+                            })
+                            .await;
+                        round_results.push(LlmToolResult {
+                            call_id: call.id.clone(),
+                            output: wrap_tool_result_envelope(&payload, false),
+                            is_error,
+                        });
+                        continue;
+                    }
+
                     let chat_tool = tools.get(&tool_name);
                     if chat_tool.is_none() {
                         let err_msg = format!("Unknown tool `{tool_name}`");
@@ -788,6 +826,14 @@ pub async fn run_turn(
                     if is_describe_tool_name(&tool_name) || is_describe_tool_name(&canonical_name) {
                         if let Some(target) = extract_described_tool_name(&input_val) {
                             if let Some(resolved) = tools.get(&target) {
+                                active_tools.insert(resolved.spec().name.clone());
+                            }
+                        }
+                    }
+
+                    if canonical_name == crate::context::LOAD_TOOLS_NAME {
+                        for name in load_tools_names(&input_val).unwrap_or_default() {
+                            if let Some(resolved) = tools.get(&name) {
                                 active_tools.insert(resolved.spec().name.clone());
                             }
                         }
@@ -1196,4 +1242,72 @@ pub async fn run_turn(
             }
         }
     }
+}
+
+/// Extract validated `names` from a `tantra_load_tools` input (tantra-agent gap 0031, plan 0023).
+fn load_tools_names(input: &Value) -> Result<Vec<String>, String> {
+    let arr = input
+        .get("names")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "`names` must be an array of tool names".to_string())?;
+    if arr.is_empty() {
+        return Err("`names` must not be empty".into());
+    }
+    if arr.len() > crate::context::MAX_LOAD_TOOLS {
+        return Err(format!(
+            "`names` has {} entries; at most {} allowed",
+            arr.len(),
+            crate::context::MAX_LOAD_TOOLS
+        ));
+    }
+    arr.iter()
+        .map(|v| {
+            v.as_str()
+                .map(|s| s.trim().to_string())
+                .ok_or_else(|| "`names` must contain only strings".to_string())
+        })
+        .collect()
+}
+
+/// In-process `tantra_load_tools` handler: unlocks schemas for named tools
+/// (tantra-agent gap 0031, plan 0023). Returns `(payload, is_error)`.
+fn builtin_load_tools(
+    arguments: &str,
+    tools: &crate::tool::ToolSet,
+    evidence: &tantra_agent_core::evidence::EvidenceStore,
+    active_tools: &mut HashSet<String>,
+) -> (Value, bool) {
+    let parsed = serde_json::from_str::<Value>(arguments)
+        .map_err(|e| e.to_string())
+        .and_then(|v| evidence.resolve(v).map_err(|e| e.to_string()))
+        .and_then(|v| load_tools_names(&v));
+    let names = match parsed {
+        Ok(n) => n,
+        Err(e) => return (serde_json::json!({ "error": e }), true),
+    };
+    let mut loaded = Vec::new();
+    let mut unknown = Vec::new();
+    for name in names {
+        match tools.get(&name) {
+            Some(tool) => {
+                let spec = tool.spec();
+                active_tools.insert(spec.name.clone());
+                loaded.push(serde_json::json!({
+                    "name": spec.name,
+                    "description": spec.description,
+                    "parameters": spec.parameters,
+                }));
+            }
+            None => unknown.push(name),
+        }
+    }
+    let is_error = loaded.is_empty();
+    (
+        serde_json::json!({
+            "loaded": loaded,
+            "unknown": unknown,
+            "note": "Loaded tools are callable from the next round.",
+        }),
+        is_error,
+    )
 }

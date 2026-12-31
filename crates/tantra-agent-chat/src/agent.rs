@@ -61,7 +61,7 @@ impl Default for ChatConfig {
             max_total_tokens: None,
             max_session_cost: None,
             cost_per_1k_tokens: None,
-            disclosure: ToolDisclosurePolicy::default(),
+            disclosure: ToolDisclosurePolicy::progressive_default(),
             coordination_mode: CoordinationMode::default(),
         }
     }

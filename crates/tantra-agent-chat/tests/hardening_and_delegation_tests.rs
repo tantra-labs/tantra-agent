@@ -477,8 +477,9 @@ async fn gap_0024_progressive_tool_disclosure_loads_on_describe_and_preserves_ha
     let (served_b, hist_b) = run_once().await;
 
     // Round 1 sees ONLY discovery tool, with compact index mentioning unloaded tools.
-    assert_eq!(served_a[0].tools.len(), 1);
-    assert_eq!(served_a[0].tools[0].name, "tantra_describe_tool");
+    // The built-in `tantra_load_tools` is also injected (tantra-agent gap 0031, plan 0023).
+    let r1_names: Vec<&str> = served_a[0].tools.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(r1_names, vec!["tantra_load_tools", "tantra_describe_tool"]);
     assert!(
         served_a[0]
             .system_prompt
