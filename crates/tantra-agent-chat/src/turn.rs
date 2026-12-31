@@ -222,6 +222,8 @@ pub async fn run_turn(
     let mut current_round = 1u32;
     let mut error_counts: HashMap<String, (String, u32)> = HashMap::new();
     let mut active_tools: HashSet<String> = HashSet::new();
+    // Gap 0031 (plan 0023): per-turn tool-output store for `prev:<call_id>.<path>` chaining.
+    let mut evidence = tantra_agent_core::evidence::EvidenceStore::new();
     let mut turn_tainted = false;
 
     // 1. Write-ahead persist user message. Image attachment parts ride along in the message
@@ -315,10 +317,14 @@ pub async fn run_turn(
 
                 let (effective_tool_specs, catalog_index) =
                     build_progressive_tool_view(tools, &config.disclosure, &active_tools);
-                let effective_system_prompt = match catalog_index {
+                let mut effective_system_prompt = match catalog_index {
                     Some(index) => format!("{system_prompt}\n\n{index}"),
                     None => system_prompt.to_string(),
                 };
+                if !evidence.is_empty() {
+                    effective_system_prompt.push_str("\n\n");
+                    effective_system_prompt.push_str(tantra_agent_core::evidence::PREV_REF_GUIDE);
+                }
 
                 let budget = ContextBudget::for_window(provider.context_window());
                 let did_compact = compact_tool_history(
@@ -738,12 +744,15 @@ pub async fn run_turn(
                     active_tools.insert(canonical_name.clone());
 
                     // Gap 0014: reject malformed / unparseable arguments instead of coercing to Value::Null.
-                    let input_val: Value = match serde_json::from_str::<Value>(&call.arguments) {
+                    let parsed_args = serde_json::from_str::<Value>(&call.arguments)
+                        .map_err(|e| e.to_string())
+                        .and_then(|v| evidence.resolve(v).map_err(|e| e.to_string()));
+                    let input_val: Value = match parsed_args {
                         Ok(v) => v,
                         Err(parse_err) => {
                             let err = ToolError::InvalidArguments {
                                 tool: canonical_name.clone(),
-                                message: parse_err.to_string(),
+                                message: parse_err,
                             };
                             let err_msg = err.to_string();
                             let _ = event_tx
@@ -1017,6 +1026,9 @@ pub async fn run_turn(
 
                     match exec_res {
                         Ok(output) => {
+                            if !output.is_error() {
+                                evidence.record(call.id.clone(), &output.payload);
+                            }
                             let bounded_output = bound_json_payload(&output.payload);
                             let payload_json_str = serde_json::to_string(&bounded_output)
                                 .unwrap_or_else(|_| "{}".into());

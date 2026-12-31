@@ -21,6 +21,7 @@ pub mod agent_spec;
 pub mod decision;
 pub mod dossier_sink;
 pub mod error;
+pub mod evidence;
 pub mod indicators;
 pub mod jobs;
 pub mod jq;
@@ -48,6 +49,10 @@ pub use dossier_sink::{
     ResearchProgressSink, ResearchStepStatus,
 };
 pub use error::{CatalogError, DecisionError};
+pub use evidence::{
+    EvidenceStore, MAX_EVIDENCE_ENTRIES, MAX_EVIDENCE_ENTRY_BYTES, MAX_EVIDENCE_TOTAL_BYTES,
+    MAX_PREV_REF_DEPTH, PREV_REF_GUIDE, PREV_REF_PREFIX, PrevRefError,
+};
 pub use indicators::{
     IndicatorCatalog, IndicatorCategory, IndicatorInvocation, IndicatorSpec, ParameterSpec,
     StrategySpec, validate_spec_indicators,

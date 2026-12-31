@@ -4,6 +4,7 @@
 
 ## Phase / Slice Status
 Open docs (the only open work):
+- **Plan 0023** (root plan 0037 step 53, Phase P4): gaps 0031 (deferred tools, `prev:` chaining, Provenance) and 0032 (read/write split, MCP read-only/kill switch, expiring proposals). Done: gap 0031 item 2 for chat (`EvidenceStore`, 2026-12-31). Next: 0031 item 1 (`load_tool`, deferred MCP `tools/list`), item 3, then 0032; 0032 proposals and `runtime_ops.rs` wait on runtime plan 0020.
 - **Gap 0030** (`docs/gaps/`): AI strategy builder, bulk technicals, temp portfolio and trial scratchpad tools; owned by root plan 0035 (`0027` §4). Scope: `tantra-agent-core`, `-chat-tools`, `-mcp`, `-chat`.
 - **Plan 0019** (`docs/plans/`): unified ACP agent protocol for TUI/web/CLI. Phases 0-2 done; Phase 3 done for the TUI, `tantra ask` remaining; Phases 4-6 open.
 - **Plan 0012**: 14-persona desk roster (Prism + Fincept). Design only, no code landed; UI wiring is `tantra-ui` plan 0007.
@@ -20,7 +21,7 @@ Done (one line each; see git history): plan 0022 quant ports, `UnifiedToolCatalo
 - Live GGUF tests (`candle_gguf_tests::test_live_zenfinance_*`) are `#[ignore]`d (2 GB model, minutes of inference); run with `-- --ignored`.
 
 ## Immediate Next Step
-- Implement gap 0030 (root plan 0035), then plan 0019 Phase 3 remainder (`tantra ask` on ACP) and Phases 4-6.
+- Plan 0023 (gap 0031 item 1). Then gap 0030 (root plan 0035), then plan 0019 Phase 3 remainder (`tantra ask` on ACP) and Phases 4-6.
 
 ## Operating Invariants
 - Profile `prod` only: `make -C tantra-agent check|test|prod`; `make prod` before finishing a Rust turn.
